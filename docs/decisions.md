@@ -406,3 +406,35 @@ stage 4, the thing M3/M4 quality was always going to need) — it does not reord
 **Shipped increment (honest, not a demo):** `transmission` ran on both cleaned heroes → `trans=0.5`
 (uniform, classifier-blind), `metrics_transmission.json` recorded; `relight_smoke.gd` PASS with
 `trans=[0.5,0.5]`. The demoable version waits on the classifier.
+
+## 2026-07-24 — label stage v2: open-vocab segmentation backend (owner-decided "go straight to build")
+
+**Context.** Heuristic v1 (v0.28.0) shipped and ran on both heroes, but the label distribution is
+suspicious (bark dominant at 28%/35%, opaque/pot swings 8%↔25%) and the distribution gate can't
+catch a physically-wrong-but-non-degenerate split (its own MINOR). Owner wants to **benchmark the
+heuristic against — and likely replace it with — a real AI image classifier/segmenter**, decided to
+**go straight to a v2 build** (not a throwaway spike) with the model dep **in an isolated,
+gitignored scaffold** (same containment pattern as GI-GS `scaffold/`), vendored properly only if it
+proves out AND its license checks clean.
+
+**Decision.** Add an **open-vocabulary segmentation** backend to the `label` stage — text-promptable
+to OUR taxonomy (this is the right tool; plain SAM gives label-less masks, generic semseg has the
+wrong classes). Author-time only, so the no-runtime-NN invariant does NOT apply.
+- **Backend-selectable:** `label --method {heuristic,segmodel}`. Heuristic v1 STAYS the default and
+  the no-dep fallback; `segmodel` is opt-in and degrades with a clear error if the scaffold is absent.
+  This keeps the benchmark honest (run both, diff) and never regresses the dep-free path.
+- **Default model:** LangSAM / Grounded-SAM (GroundingDINO + SAM), Apache/MIT-family — **confirm
+  exact weight license before any vendor step.** Runs on the 3090 (24 GB), offline.
+- **2D→3D fusion:** per source view, open-vocab seg with taxonomy prompts (pot/pottery/rock→`opaque`,
+  leaf/foliage→`leaf`, grass→`grass`, soil/dirt→`ground`, stem/branch/trunk/wood→`bark`); project
+  each Gaussian to the views it is visible in (reuse gsplat depth/visibility — machinery already in
+  `decompose`), gather the per-view mask label, **majority-vote**; low-agreement/unseen → fall back
+  to the heuristic label (never silently blanket).
+- **Benchmark is folded in, not skipped:** emit a confusion matrix + per-class IoU of `segmodel` vs
+  `heuristic` into metrics — that data (plus an owner eyeball) decides whether v2 becomes the default.
+- **Isolation:** model + weights live under gitignored `scaffold/`; nothing committed until proven +
+  license-cleared. Task: `tasks/2026-07-24-label-v2-segmodel.md`.
+
+**Risk flag (honest).** SAM-mask separation quality on THIS foliage data is unproven, so the build
+front-loads a fail-fast 2D-seg sanity gate (does it find the pot on a few views?) BEFORE the full
+fusion, so we don't build elaborate machinery around a model that can't separate pot from foliage.
