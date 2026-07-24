@@ -28,5 +28,28 @@ plugin, plus our relight compute pass (M2+). Requires the Forward+ backend.
 - `--headless` uses the dummy renderer (no GPU) → good only for data gates (`smoke_test.gd`).
   Real rendering needs `DISPLAY=:0` (the 3090). Screenshots are eyeball-only, never a gate.
 
+## Instancing & VRAM (the M4 carpet's whole memory story)
+Placing N instances of one variant costs ~1× the heavy data, not N×. `GaussianSceneRegistry.
+_sync_scene_resources` (`addons/gdgs/runtime/render/gaussian_scene_registry.gd`) dedupes by
+**resource-object identity** (`unique_resources` dict keyed on the node's `gaussian` resource):
+- **Heavy Gaussian data** (60 floats = **240 B/splat**: pos/scale/rot/opacity/SH) is uploaded to
+  VRAM **once per unique resource** (`:90-93`); every further instance reuses `resource_start_index`
+  — no re-upload. **Our relight material buffer** (albedo/normal/rough/trans/world-pos, 48 B/splat)
+  is likewise **per unique resource, NOT per instance** (`relight_pass.gd:138`, `set_materials_multi`).
+- What DOES scale with instance count: a per-rendered-point **indirection array** = 2×int32 =
+  **8 B/point/instance** (`:98-105`, maps each on-screen splat → which transform + which shared
+  splat), plus a 64 B transform per instance. The indirection is unavoidable — it feeds the GLOBAL
+  depth-correct alpha sort across all instances.
+- Net VRAM ≈ `(unique splat data + unique materials)` + `(total_rendered_points × 8 B)`. A 100k
+  variant placed 250× ≈ ~29 MB shared, not ~7 GB.
+
+**THE RULE:** load each variant's `.vply` **once** and share the resource object across all its
+instances — use the `instances.json` / `carpet_loader.gd` path (D-INSTANCES-CONTRACT). A re-load =
+a NEW resource object = the dedupe misses = duplicate VRAM upload + wrong offsets.
+**Proven:** 3b perf ran a 1.45M-splat instanced carpet @ 277 fps on the 3090
+(`docs/2026-07-18-perf-3b-findings.md`). **Open caveat (D9):** `set_materials_multi` overwrites the
+single global material buffer, so MIXED scenes (carpet + other material-owners) have an unresolved
+ownership question (gated to Moon-Stone); a pure carpet of your own nodes is fine today.
+
 **Status:** M0 done (render path + bidirectional occlusion). M2 = insert one relight compute
 pass into the GDGS pipeline + a relight importer for the extended schema.

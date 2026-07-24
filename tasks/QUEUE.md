@@ -54,6 +54,17 @@ gated rows (noting why), and treats FILLER rows as parallel/anytime slices. Rows
 > recorded, `fb0e5ff`) — the 5% gate is stricter than D7's accepted ~30%. Also fixed a v0.27.0
 > `.gitignore` gap (built `*.vply` heavy binaries were un-ignored).
 
+> 🎯 **SCOPED RUN (2026-07-24): take ONLY `tasks/2026-07-24-label-material-classifier.md`** — the
+> `label` stage (CLAUDE.md pipeline stage 4), heuristic v1 = per-Gaussian height+color material
+> classifier. Unblocks a demoable M3: today `export` blankets ONE constant label (default leaf) so
+> `transmission` paints the whole asset `trans=0.5` (pot/bark/ground wrongly translucent). New
+> `precompute/stages/label.py` + `run.py STAGE_ORDER` slot (decompose→**label**→export→transmission)
+> + export STOPS clobbering labels + `transmission` label→trans map honors the full label set. Owner
+> physical priors are the gate: **clay pot/ground/bark ≈ opaque `trans≈0`; leaf/grass ≈ real** — a
+> pot-must-not-glow end-to-end gate + a golden-synthetic + a real-hero distribution check. **NO new
+> deps** (SAM projection = v2, ask-first). Medium risk (touches `export`/`run.py`/`transmission`
+> wiring). Scope = this task ONLY; stop for planner reconcile. **ARMED** (`state.json` armed:true).
+
 Last groomed:
 **2026-07-24 (latest)** — owner GPU step DONE (both cleaned heroes re-decomposed → relightable
 `asset.vply`, transmission `trans=0.5`, `relight_smoke` PASS, pushed `9f7b5ec`+`v0.27.0`). Owner
