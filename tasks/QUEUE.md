@@ -54,19 +54,27 @@ gated rows (noting why), and treats FILLER rows as parallel/anytime slices. Rows
 > recorded, `fb0e5ff`) — the 5% gate is stricter than D7's accepted ~30%. Also fixed a v0.27.0
 > `.gitignore` gap (built `*.vply` heavy binaries were un-ignored).
 
-> 🎯 **SCOPED RUN (2026-07-24): take ONLY `tasks/2026-07-24-label-material-classifier.md`** — the
-> `label` stage (CLAUDE.md pipeline stage 4), heuristic v1 = per-Gaussian height+color material
-> classifier. Unblocks a demoable M3: today `export` blankets ONE constant label (default leaf) so
-> `transmission` paints the whole asset `trans=0.5` (pot/bark/ground wrongly translucent). New
-> `precompute/stages/label.py` + `run.py STAGE_ORDER` slot (decompose→**label**→export→transmission)
-> + export STOPS clobbering labels + `transmission` label→trans map honors the full label set. Owner
-> physical priors are the gate: **clay pot/ground/bark ≈ opaque `trans≈0`; leaf/grass ≈ real** — a
-> pot-must-not-glow end-to-end gate + a golden-synthetic + a real-hero distribution check. **NO new
-> deps** (SAM projection = v2, ask-first). Medium risk (touches `export`/`run.py`/`transmission`
-> wiring). Scope = this task ONLY; stop for planner reconcile. **ARMED** (`state.json` armed:true).
+> ✅ **SCOPED RUN DONE (2026-07-24): `label` material-classifier stage SHIPPED v0.28.0**
+> (`tasks/2026-07-24-label-material-classifier.md`). New `precompute/stages/label.py` (height+color
+> heuristic v1) + `STAGE_ORDER` slot (decompose→**label**→export→transmission) + export preserves
+> real labels (`--label` = neutral fallback) + `transmission` `4=opaque` bucket + `schema.LABELS
+> 4:opaque` (NO version bump — enum value, bytes unchanged). Commits `1663891`+`12ae0e3`, tag
+> v0.28.0, handoff `docs/2026-07-24-handoff-label-stage-v0.28.0.md`. Independent panel caught+fixed
+> **2 BLOCKERs**: (1) `run.py with_decompose` dropped label output on the `label,export,transmission`
+> re-run; (2) `relight_smoke.gd` rejected the new `label>3` (cross-language invariant #2). Planner
+> INDEPENDENTLY verified GREEN: pytest **155** in the MAIN tree, schema change legit (no version
+> bump, all PLY I/O in `ply_io.py`), **gate 3 (pot-must-not-glow) mutation-proved RED** (pot glowing
+> → SystemExit), both BLOCKER fixes confirmed present, no GDGS edit. Factory **disarmed**. Nothing
+> pushed (`allow_push:false`). **NEXT (planner/owner, NOT factory):** run
+> `label→export→transmission` on the heroes + cactus with default thresholds → eyeball each
+> `metrics_label.json` histogram; then M3 demo/gif becomes meaningful (per-material glow, pot dark).
 
 Last groomed:
-**2026-07-24 (latest)** — owner GPU step DONE (both cleaned heroes re-decomposed → relightable
+**2026-07-24 (label shipped)** — `label` material-classifier stage SHIPPED v0.28.0, planner verified
+GREEN (pytest 155, gate 3 pot-must-not-glow mutation-proved RED, 2 panel-caught BLOCKERs confirmed
+fixed), factory disarmed. M3 is now UNBLOCKED. Next = owner payoff run (`label→export→transmission`
+on heroes+cactus, eyeball histograms, then threshold-tune [cheap] vs SAM v2 [ask-first]). Prior:
+**2026-07-24 (vply/M3)** — owner GPU step DONE (both cleaned heroes re-decomposed → relightable
 `asset.vply`, transmission `trans=0.5`, `relight_smoke` PASS, pushed `9f7b5ec`+`v0.27.0`). Owner
 eyeball on cactus/foliage: M3 backlit A/B → picks **(b) Frostbite phase**; M3 is code-complete but
 VALUE-GATED on the missing `label` stage (export blankets label=leaf → uniform trans, pot wrongly
@@ -117,7 +125,7 @@ flight, not yet a task.
 
 | # | Task | Size | Note |
 |---|------|------|------|
-| **1** | **`tasks/2026-07-24-label-material-classifier.md`** (`label` stage — material classifier, heuristic v1) | M | **Unblocks a demoable M3.** CLAUDE.md pipeline stage 4: per-Gaussian height+color classifier so `transmission` stops blanketing `trans=0.5` over pot/bark/ground. Physical priors baked into the gate (clay pot/ground/bark ≈ opaque `trans≈0`; leaf/grass real). New `stages/label.py` + `STAGE_ORDER` slot (decompose→**label**→export→transmission) + export stops clobbering labels + a pot-must-not-glow end-to-end gate. NO new deps (SAM = v2, ask-first). Slots as stage-4 pipeline work — does NOT reorder the M4 carpet / factory-harness plan. |
+| ~~1~~ | ~~`tasks/2026-07-24-label-material-classifier.md`~~ (`label` stage — material classifier, heuristic v1) | M | ✅ **SHIPPED v0.28.0 (2026-07-24, planner-verified GREEN).** `stages/label.py` height+color classifier + `STAGE_ORDER` slot + export preserves labels + `transmission 4=opaque` + `schema.LABELS 4:opaque` (no version bump). pytest 155; gate 3 (pot-must-not-glow) mutation-proved RED; 2 BLOCKERs caught+fixed by the panel (run.py with_decompose on label; relight_smoke label>4). Commits `1663891`+`12ae0e3`. **Next = owner payoff run** (`--stages label,export,transmission` on heroes+cactus → eyeball histograms → threshold-tune vs SAM v2). |
 | ~~1~~ | ~~`tasks/2026-07-23-vply-cleanup-roundtrip.md`~~ (.vply + cleanup round-trip) | M | ✅ **SHIPPED v0.27.0 (2026-07-23, planner-verified GREEN).** (A) `.vply` unify, (B) baseline-refresh helper, (C) `relight_to_vanilla.py`. pytest 149; guard intact. Commit `7b94a5d`. Owner GPU step DONE 2026-07-24: both cleaned heroes re-decomposed → relightable `asset.vply` + transmission `trans=0.5` (`9f7b5ec`). |
 | ~~1~~ | ~~`tasks/2026-07-12-docs-guide.md`~~ (pipeline guide + core docstrings) | S | ✅ **SHIPPED v0.26.0 (2026-07-23, planner-verified).** NEW `docs/pipeline.md` (clip → asset → Godot, M1 reproducible from the guide alone) + README "## Docs" + `gaussmath.py` docstring. Panel caught+fixed a BLOCKER (M0 `smoke_test.gd` → `relight_smoke.gd` for the `.relightply` data gate) + a MAJOR (pre-flip `env_sh.json` → post-flip `asset_env_sh.json` mirror) + 2 MINOR. pytest 141; guide claims source-checked. `docs/2026-07-23-handoff-docs-guide-v0.26.0.md`. |
 | ~~1~~ | ~~`tasks/2026-07-19-splat-studio-hygiene.md`~~ (Splat Studio followups #2+#3+#4 + %g) | S–M | ✅ **SHIPPED v0.25.2 (2026-07-22, planner-verified).** Op-key `id`/`target` alias (`_op_target_id` in `scatter_core.gd`), `resync_materials` `is_queued_for_deletion` guard (`carpet_loader.gd`), smoke log/test honesty (per-check OK-print gating, `!is_inside_tree()` spam killed via async `_check_resync`, middle-variant erase coverage) + `%g`→`%.4f`. Two new gates mutation-proven red→green in the MAIN tree; pytest 141. `docs/2026-07-22-handoff-splat-studio-hygiene-v0.25.2.md`. |
