@@ -216,6 +216,17 @@ def main():
             f"[export] FATAL: prune removed all {prune_info['n_before']} gaussians; "
             "refusing to write an empty asset — loosen --prune-*")
 
+    # ---- per-Gaussian label: PRESERVE the real label column when the `label` stage
+    # ran (from-decompose only; read_decompose_ply exposes 'label' iff the file carries
+    # it), else fall back to the --label blanket constant (M1 neutral wrap / a decompose
+    # that predates the label stage). "real labels exist" == 'label' key present in the
+    # (possibly-pruned) decompose dict — the slice above kept it aligned with geometry.
+    label_from_decompose = decompose_mode and ("label" in g)
+    if label_from_decompose:
+        label_arr = g["label"].astype(np.uint8)
+    else:
+        label_arr = np.full(n, args.label, np.uint8)
+
     if decompose_mode:
         # Real reflectance / refined normals / per-Gaussian roughness from decompose.
         # albedo is true reflectance in [0,1]; lower-clamp only (NaN/negative guard).
@@ -316,7 +327,7 @@ def main():
         normal=normal_g.astype(np.float32),
         rough=rough_arr,
         trans=np.full(n, args.trans, np.float32),
-        label=np.full(n, args.label, np.uint8),
+        label=label_arr,
         basis=None,
     )
     # ---- metrics + validation computed from the IN-MEMORY asset ----
@@ -334,6 +345,13 @@ def main():
         # neutral path: constant rough (scalar, unchanged from M1); decompose: per-Gaussian stats
         "rough": (stats(rough_arr) if decompose_mode else args.rough),
         "trans": args.trans, "label": args.label,
+        # label provenance: "decompose" when the label stage's per-Gaussian column was
+        # preserved, "flag" when the --label blanket constant was applied. The histogram
+        # is over the ACTUAL exported labels (keyed by name) so a downstream reader can
+        # see the material mix without re-reading the PLY.
+        "label_source": ("decompose" if label_from_decompose else "flag"),
+        "label_histogram": {schema.LABELS.get(int(lid), f"label_{int(lid)}"): int(c)
+                            for lid, c in zip(*np.unique(label_arr, return_counts=True))},
         "any_nan": bool(np.isnan(xyz_g).any() or np.isnan(albedo).any() or np.isnan(normal_g).any()),
         "prune": prune_info,
     }

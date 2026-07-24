@@ -5,6 +5,54 @@ All notable changes. Versions are bumped by the dark-factory release ritual
 
 ## [Unreleased]
 
+## [0.28.0] — 2026-07-24
+- **`label` stage — per-Gaussian material classifier (heuristic v1)**
+  (`tasks/2026-07-24-label-material-classifier.md`; M/medium risk — new pipeline stage +
+  `run.py` STAGE_ORDER + `export`/`transmission` wiring). CLAUDE.md pipeline **stage 4**.
+  Unblocks a demoable M3: before this, `export` blanketed ONE constant label (default
+  2=leaf) over every Gaussian, so `transmission` painted the whole asset uniform
+  `trans=0.5` — pot/bark/ground wrongly translucent. **NOT a schema change** — the new
+  `4=opaque` label id is an enum VALUE only; bytes, field list, and the
+  `splat_relight_schema 1` header comment are unchanged, `SCHEMA_VERSION` stays 1.
+- **NEW `precompute/stages/label.py`.** Reads the post-`decompose` asset
+  (`decompose.vply`, COLMAP frame — world-up is `-Y`, overridable via `--up-axis`) and
+  classifies each Gaussian by height band (robust percentile split, scale-invariant) +
+  albedo color (green-dominant → grass/leaf; low-green/structural → bark/ground;
+  terracotta/red-dominant + compact → the opaque bucket). Rewrites **only** the label
+  column in place with the fail-closed pre-write pattern (a bad flag / degenerate result
+  never clobbers a good `decompose.vply`), and writes `metrics_label.json` with a
+  distribution gate (≥2 classes, no single class ≥95%). Thresholds are CLI flags.
+- **Schema `LABELS` += `4: "opaque"`** — the hard-surface bucket for pottery/rock/clay,
+  materials with effectively no translucency (`trans` pinned to 0 by transmission).
+  `LABEL_IDS` derives automatically.
+- **`export` stops blanketing.** In from-decompose mode it now PRESERVES the per-Gaussian
+  label column read from `decompose.vply` (`metrics.label_source == "decompose"`); the
+  `--label` constant remains the fallback ONLY for the neutral (non-decompose) M1 path
+  (`label_source == "flag"`). The label array is sliced by the floater-prune keep-mask so
+  it stays index-aligned with geometry.
+- **`core/ply_io.py`** — `write_decompose_ply` / `read_decompose_ply` gained an OPTIONAL
+  `label` u8 column (appended last). Pre-label decompose output stays **byte-identical**
+  when no label is passed; the column is read back only when physically present. All PLY
+  byte I/O stays in `ply_io.py` (invariant).
+- **`transmission`** — `_OPAQUE_LABELS` extended to include `"opaque"`, so the
+  defense-in-depth gate explicitly asserts the pot stays `trans==0`.
+- **`run.py`** — `STAGE_ORDER` = `[ingest, train_base, decompose, label, export,
+  transmission]` (label BEFORE export). `with_decompose` now also fires when `label` is in
+  the run, so the realistic re-run `--stages label,export,transmission` (decompose already
+  done) correctly drives export from `decompose.vply` instead of silently re-blanketing.
+  New `--label-up-axis` passthrough.
+- **Cross-language co-update (CLAUDE.md invariant #2):** widened the Godot data gate
+  `godot/relight/tools/relight_smoke.gd` label bound from `>3` to `>4` in the same change
+  as the new label id, and corrected the `schema.py` comment (the Godot smoke gate DOES
+  validate the label value, so the two sides must move together).
+- **Gates (all non-vacuous):** NEW `precompute/tests/test_label.py` (6 tests) — golden
+  synthetic 3-region scene (fails if the classifier blankets one label or labels the pot
+  proxy as leaf/grass), distribution non-degeneracy (proven-firing), and the end-to-end
+  pot-must-not-glow consequence (opaque/ground → `trans==0`, leaf/grass → `>0`). Suite
+  **155 passed** (149 + 6). **Known limitation (planner note):** the distribution gate is
+  weak on real assets (percentile-rank manufactures ≥2 height bands); the golden-synthetic
+  test is the load-bearing gate. SAM-mask projection is v2 (ask-first, not added).
+
 ## [0.27.0] — 2026-07-23
 - **`.vply` extension unify + SuperSplat cleanup round-trip** (`tasks/2026-07-23-vply-cleanup-roundtrip.md`;
   M/medium risk — touches `core/schema.py`, `run.py`, `stages/decompose.py`/`export.py`, the Godot

@@ -357,14 +357,23 @@ def write_standard_3dgs_ply(path, xyz, sh0, shN, opacity, scales, quats):
 # still comes only from write_asset_ply). It lives here because ALL PLY byte I/O
 # must (CLAUDE.md invariant). Extra columns are appended after the standard fields.
 _DECOMPOSE_EXTRA = ["albedo_r", "albedo_g", "albedo_b", "nx", "ny", "nz", "rough"]
+# OPTIONAL per-Gaussian material label (u8), appended by the `label` stage AFTER
+# decompose. It is optional so that a fresh decompose output (no label column) still
+# reads/writes byte-identically to before, and the two other write_decompose_ply call
+# sites (tests) that pass no label are unaffected. Semantics per schema.LABELS. This is
+# still the decompose INTERMEDIATE, not the shipped asset schema — no SCHEMA_VERSION bump.
+_DECOMPOSE_LABEL = "label"
 
 
-def write_decompose_ply(path, xyz, sh0, opacity, scales, quats, albedo, normal, rough):
+def write_decompose_ply(path, xyz, sh0, opacity, scales, quats, albedo, normal, rough,
+                        label=None):
     """Write the decompose intermediate: standard 3DGS geometry (no f_rest) + the
     solved albedo_r/g/b, nx/ny/nz, rough columns. All arrays PRE-flip (COLMAP frame).
       xyz (N,3); sh0 (N,3) [SH DC carried from train_base]; opacity (N,) [logit];
       scales (N,3) [log]; quats (N,4) [w,x,y,z]; albedo (N,3); normal (N,3) [unit];
-      rough (N,)."""
+      rough (N,).
+      label (N,) u8 OPTIONAL — the `label` stage appends it; omit (None) to write the
+      pre-label decompose output byte-identically to before (no label column emitted)."""
     xyz = np.asarray(xyz, np.float32).reshape(-1, 3)
     n = xyz.shape[0]
     sh0 = np.asarray(sh0, np.float32).reshape(n, 3)
@@ -375,11 +384,16 @@ def write_decompose_ply(path, xyz, sh0, opacity, scales, quats, albedo, normal, 
     albedo = np.asarray(albedo, np.float32).reshape(n, 3)
     normal = np.asarray(normal, np.float32).reshape(n, 3)
     rough = np.asarray(rough, np.float32).reshape(n)
+    has_label = label is not None
+    if has_label:
+        label = np.asarray(label, np.uint8).reshape(n)
 
     names = ["x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2",
              "opacity", "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"]
     names += _DECOMPOSE_EXTRA
-    dt = np.dtype([(nm, "<f4") for nm in names])
+    # dtype is f4 for every column EXCEPT the optional u1 label appended last.
+    dt = np.dtype([(nm, "<f4") for nm in names]
+                  + ([(_DECOMPOSE_LABEL, "|u1")] if has_label else []))
     out = np.empty(n, dt)
     out["x"], out["y"], out["z"] = xyz[:, 0], xyz[:, 1], xyz[:, 2]
     out["f_dc_0"], out["f_dc_1"], out["f_dc_2"] = sh0[:, 0], sh0[:, 1], sh0[:, 2]
@@ -390,10 +404,15 @@ def write_decompose_ply(path, xyz, sh0, opacity, scales, quats, albedo, normal, 
     out["albedo_r"], out["albedo_g"], out["albedo_b"] = albedo[:, 0], albedo[:, 1], albedo[:, 2]
     out["nx"], out["ny"], out["nz"] = normal[:, 0], normal[:, 1], normal[:, 2]
     out["rough"] = rough
+    if has_label:
+        out[_DECOMPOSE_LABEL] = label
 
     header = ["ply", "format binary_little_endian 1.0", "comment splat_relight_decompose 1",
               f"element vertex {n}"]
-    header += [f"property float {nm}" for nm in names] + ["end_header\n"]
+    header += [f"property float {nm}" for nm in names]
+    if has_label:
+        header += [f"property uchar {_DECOMPOSE_LABEL}"]
+    header += ["end_header\n"]
     with open(path, "wb") as f:
         f.write("\n".join(header).encode("ascii"))
         f.write(out.tobytes(order="C"))
@@ -401,8 +420,10 @@ def write_decompose_ply(path, xyz, sh0, opacity, scales, quats, albedo, normal, 
 
 def read_decompose_ply(path: str) -> dict:
     """Read the decompose intermediate. Returns read_standard_3dgs_ply's dict PLUS
-    'albedo' (N,3), 'normal' (N,3), 'rough' (N,). Raises if the material columns are
-    absent (i.e. the file is a plain 3DGS PLY, not a decompose output)."""
+    'albedo' (N,3), 'normal' (N,3), 'rough' (N,), and — ONLY if the file carries it —
+    'label' (N,) u8. Raises if the material columns are absent (i.e. the file is a plain
+    3DGS PLY, not a decompose output). The 'label' key is absent (not None) when no label
+    stage has run, so callers `("label" in dict)` to distinguish real labels from none."""
     base = read_standard_3dgs_ply(path)
     arr, names, _comments = _read_structured(path)
     missing = set(_DECOMPOSE_EXTRA) - set(names)
@@ -411,4 +432,6 @@ def read_decompose_ply(path: str) -> dict:
     base["albedo"] = np.stack([arr["albedo_r"], arr["albedo_g"], arr["albedo_b"]], -1).astype(np.float32)
     base["normal"] = np.stack([arr["nx"], arr["ny"], arr["nz"]], -1).astype(np.float32)
     base["rough"] = arr["rough"].astype(np.float32)
+    if _DECOMPOSE_LABEL in names:
+        base["label"] = arr[_DECOMPOSE_LABEL].astype(np.uint8)
     return base

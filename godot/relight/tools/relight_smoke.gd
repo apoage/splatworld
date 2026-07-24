@@ -147,7 +147,11 @@ func _initialize() -> void:
 			normal_err_max = maxf(normal_err_max, absf(nlen - 1.0))
 			var l := int(lbl[i])
 			label_max = maxi(label_max, l)
-			if l > 3:
+			# MAX_VALID_LABEL tracks the max id in schema.LABELS (Python). GDScript cannot
+			# import the Python enum, so this constant and schema.LABELS MUST move together:
+			# any new label VALUE added there widens this bound in the SAME commit
+			# (CLAUDE.md cross-language invariant #2). Currently 4 = "opaque".
+			if l > 4:
 				bad += 1
 
 		print("[relight-smoke] albedo=[%.4f,%.4f]  rough=[%.4f,%.4f]  trans=[%.4f,%.4f]" % [
@@ -165,8 +169,8 @@ func _initialize() -> void:
 			problems.append("trans out of [0,1]")
 		if normal_err_max > 1e-3:
 			problems.append("normals not unit (err %.3e)" % normal_err_max)
-		if label_max > 3:
-			problems.append("label > 3")
+		if label_max > 4:
+			problems.append("label > 4")
 		if bad > 0:
 			problems.append("%d non-finite / bad-label splats" % bad)
 

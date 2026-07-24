@@ -29,8 +29,12 @@ import numpy as np
 from precompute.core import ply_io, schema
 
 # Labels that stay opaque (transmission pinned to 0). The metric below fails if any of
-# them ends up nonzero — the guard that the per-label assignment never leaked.
-_OPAQUE_LABELS = ("ground", "bark")
+# them ends up nonzero — the guard that the per-label assignment never leaked. `opaque`
+# (label 4, pot/rock/clay) is the hard-surface bucket the label stage assigns; it MUST
+# stay 0 (the owner's pot-must-not-glow prior). assign_trans already zero-inits and only
+# fills leaf/grass, so a new opaque label gets 0 by construction — listing it here makes
+# the gate ASSERT that explicitly rather than relying on the zero-init.
+_OPAQUE_LABELS = ("ground", "bark", "opaque")
 
 
 def assign_trans(label: np.ndarray, trans_by_label: dict) -> np.ndarray:

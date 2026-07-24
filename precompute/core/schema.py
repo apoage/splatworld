@@ -51,11 +51,21 @@ MATERIAL_FIELDS = [
 LABEL_FIELD = ("label", "u1")  # u8
 
 # --- Label semantics ----------------------------------------------------------
+# NOTE: adding a new label ENUM VALUE (e.g. 4=opaque) needs NO SCHEMA_VERSION bump —
+# the `label` field is still a single u8 and the on-disk byte layout is unchanged. BUT
+# it is NOT free on the Godot side: the label-bound gate in
+# godot/relight/tools/relight_smoke.gd VALIDATES the label VALUE (it flags label_max >
+# MAX and counts out-of-range labels), so that bound MUST be widened in the SAME commit
+# as any new label id here (CLAUDE.md cross-language invariant #2 — GDScript cannot
+# import this Python enum, so the two sides move together). `opaque` is the hard-surface
+# bucket for pottery / rock / clay pot — materials with effectively no translucency, so
+# transmission pins them to 0 (the pot-must-not-glow prior).
 LABELS = {
     0: "ground",
     1: "grass",
     2: "leaf",
     3: "bark",
+    4: "opaque",
 }
 LABEL_IDS = {v: k for k, v in LABELS.items()}
 

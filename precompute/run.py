@@ -38,9 +38,11 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RAW = os.path.join(REPO, "assets", "raw")
 BUILT = os.path.join(REPO, "assets", "built")
 
-# Stages implemented so far. label/bake_basis are M2+ TODO. transmission runs AFTER
+# Stages implemented so far. bake_basis is M2+ TODO. `label` runs AFTER decompose and
+# BEFORE export: it rewrites the per-Gaussian `label` column on decompose.vply so export
+# preserves a real material mix instead of blanketing --label. transmission runs AFTER
 # export (it rewrites the built asset.vply's per-Gaussian `trans`; scalar, no coord conv).
-STAGE_ORDER = ["ingest", "train_base", "decompose", "export", "transmission"]
+STAGE_ORDER = ["ingest", "train_base", "decompose", "label", "export", "transmission"]
 
 
 def _normalize_asset(name: str) -> str:
@@ -74,6 +76,12 @@ def _cmd(stage, name, gpu, extra, built_root, with_decompose=False):
                 "--out", os.path.join(built, "decompose.vply"),
                 "--env-out", os.path.join(built, "env_sh.json"),
                 "--gpu", "0", *extra]
+    if stage == "label":
+        # rewrites the per-Gaussian `label` column on decompose.vply IN PLACE (before
+        # export). Geometry is untouched (COLMAP frame; conversion stays in export).
+        return [sys.executable, "-m", "precompute.stages.label",
+                "--in", os.path.join(built, "decompose.vply"),
+                "--out", os.path.join(built, "decompose.vply"), *extra]
     if stage == "export":
         # If decompose is part of THIS run, export consumes its solved attributes
         # (M2 relightable asset); otherwise export stays on the M1 neutral path.
@@ -97,7 +105,14 @@ def run_asset(name, stages, gpu, extra_by_stage, built_root):
     env["CUDA_VISIBLE_DEVICES"] = str(gpu)
     env.setdefault("CUDA_HOME", env.get("CONDA_PREFIX", ""))
     env.setdefault("TORCH_CUDA_ARCH_LIST", "8.6")
-    with_decompose = "decompose" in stages
+    # The `label` stage operates ON decompose.vply, so ANY run that includes label must
+    # also drive export from decompose (--from-decompose + --env-sh) — otherwise export
+    # takes the neutral train_base path, blankets --label, and silently discards the
+    # labels. This makes the realistic re-run `--stages label,export,transmission` (skip
+    # the hours-long decompose) reach the asset. `--stages all` stays True; a lone
+    # `--stages export` stays neutral (back-compat). If label runs without decompose.vply
+    # present, the label stage fails-closed first (it reads decompose.vply before export).
+    with_decompose = ("decompose" in stages) or ("label" in stages)
     for stage in stages:
         cmd = _cmd(stage, name, gpu, extra_by_stage.get(stage, []), built_root,
                    with_decompose=with_decompose)
@@ -148,6 +163,9 @@ def main():
                     help="export: drop isolated splats (kNN dist > median+N*std).")
     ap.add_argument("--prune-isolation-k", type=int,
                     help="export: k for the isolation kNN test (default 4).")
+    # label knobs (M3 material classifier); omit = stage defaults (up=-y, percentile bands)
+    ap.add_argument("--label-up-axis", dest="label_up_axis",
+                    help="label: world-up axis in the COLMAP decompose frame (default -y).")
     # transmission knobs (M3); omit = stage defaults (leaf/grass 0.5)
     ap.add_argument("--trans-leaf", type=float,
                     help="transmission: constant trans for leaf (label 2) gaussians [0,1].")
@@ -207,13 +225,16 @@ def main():
         export_extra += ["--prune-isolation-std", str(args.prune_isolation_std)]
     if args.prune_isolation_k is not None:
         export_extra += ["--prune-isolation-k", str(args.prune_isolation_k)]
+    label_extra = []
+    if args.label_up_axis is not None:
+        label_extra += ["--up-axis", str(args.label_up_axis)]
     transmission_extra = []
     if args.trans_leaf is not None:
         transmission_extra += ["--trans-leaf", str(args.trans_leaf)]
     if args.trans_grass is not None:
         transmission_extra += ["--trans-grass", str(args.trans_grass)]
     extra = {"ingest": ingest_extra, "train_base": train_base_extra,
-             "decompose": decompose_extra, "export": export_extra,
+             "decompose": decompose_extra, "label": label_extra, "export": export_extra,
              "transmission": transmission_extra}
 
     if args.all_assets:
