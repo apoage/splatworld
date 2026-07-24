@@ -1,3 +1,18 @@
+> **STATUS (2026-07-24): SHIPPED as v0.28.0** (`1663891` + tag `v0.28.0`). New
+> `precompute/stages/label.py` (height+color heuristic v1) + `STAGE_ORDER` slot
+> (decompose→**label**→export→transmission) + export preserves real labels (`--label` =
+> neutral fallback) + `transmission` opaque bucket + `schema.LABELS 4:opaque` (no version
+> bump). Independent medium-tier panel (correctness + regression + flow-verifier) caught +
+> fixed **2 BLOCKERs** — (1) `run.py with_decompose` dropped label output on the prescribed
+> `label,export,transmission` re-run; (2) Godot data gate `relight_smoke.gd` rejected the new
+> `label>3` (cross-language invariant #2) — both re-verified. All 3 spec gates present +
+> non-vacuous; pytest **155**; build smoke green. **REMAINDER (planner/owner, NOT this task):**
+> (a) run `label→export→transmission` on the heroes + cactus → per-material `trans` (the M3
+> demo/gif then becomes meaningful); (b) MINOR — the distribution gate is weak on real assets
+> (percentile-rank manufactures ≥2 height bands); the golden-synthetic test is the load-bearing
+> gate; a color-separation-aware check is a v2 hardening slice. See
+> `docs/2026-07-24-handoff-label-stage-v0.28.0.md`.
+
 # `label` stage — per-Gaussian material classifier (heuristic v1)
 
 **Size/risk:** M / medium (new pipeline stage + touches `export` label handling + `run.py`
