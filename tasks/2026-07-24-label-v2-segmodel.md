@@ -1,3 +1,12 @@
+> ⏸ **PARKED 2026-07-25 — reframed, not built.** Owner course-correction: building an open-vocab
+> classifier is scaffolding around the v1 "constant trans per label" shortcut. `decompose` (GI-GS)
+> already estimates opaque PBR (albedo/normal/roughness); the ONLY channel a classifier ever
+> addressed is **transmission/translucency**, and standard PBR/material/seg models don't output it.
+> Superseded by a survey of per-Gaussian **transmission-estimation** approaches (extend the inverse
+> rendering vs a relightable-GS model that models translucency) — `docs/decisions.md` 2026-07-25 +
+> `docs/2026-07-25-transmission-survey.md`. Revisit this classifier only if the chosen transmission
+> path needs a labeling assist.
+
 # `label` stage v2 — open-vocab segmentation backend (scaffold-isolated)
 
 **Size/risk:** XL / high (adds a ~2.5 GB model dep in an isolated scaffold, new 2D→3D label-fusion

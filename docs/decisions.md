@@ -438,3 +438,27 @@ wrong classes). Author-time only, so the no-runtime-NN invariant does NOT apply.
 **Risk flag (honest).** SAM-mask separation quality on THIS foliage data is unproven, so the build
 front-loads a fail-fast 2D-seg sanity gate (does it find the pot on a few views?) BEFORE the full
 fusion, so we don't build elaborate machinery around a model that can't separate pot from foliage.
+
+## 2026-07-25 — REFRAME: the real gap is transmission, not labeling (label-v2 segmodel PARKED)
+
+**Owner course-correction.** Building a classifier (heuristic OR open-vocab segmodel) to drive
+transmission is scaffolding around a v1 shortcut. Two facts reframe it:
+- **`decompose` (GI-GS, D1) already IS the learned PBR estimator** — per-Gaussian albedo + normal +
+  roughness from inverse rendering. The opaque-material pipeline is done; it is not a heuristic.
+- The classifier only ever addressed **transmission/translucency** — the thin-foliage backlit term.
+  Standard "whole PBR material" models (MatFusion, ControlMat, Material Palette, SVBRDF nets) output
+  opaque SVBRDF (albedo/normal/rough/metallic), which we ALREADY have; they do NOT output
+  transmission/subsurface. So swapping one in re-does decompose and leaves the actual gap open.
+
+**Decision.** PARK the label-v2 segmodel build (`tasks/2026-07-24-label-v2-segmodel.md`, not built).
+Retarget the effort at **per-Gaussian transmission estimation** directly. Survey two honest paths
+before building anything (D1-style rigor):
+1. **Extend the inverse rendering** — add a per-Gaussian translucency parameter to decompose/GI-GS,
+   fit from backlit views. The principled version of CLAUDE.md's `transmission` stage, no labels.
+2. **A relightable-GS / material model that explicitly models translucency/subsurface** (the
+   relightable-3DGS line — GaussianShader, Relightable-3DGS, etc.) — possibly a fuller swap.
+Survey criteria: outputs (or is adaptable to) a per-Gaussian transmission/subsurface channel;
+license; 3090/sm_86/cu124 fit; effort to fold into or replace decompose. Deliverable:
+`docs/2026-07-25-transmission-survey.md` → then a build decision. The heuristic `label` stage
+(v0.28.0) stays as-is (a working, dep-free coarse labeler); it is simply no longer the transmission
+strategy. Heuristic-v1 label run on the heroes left uncommitted (interim, redo after the survey).
