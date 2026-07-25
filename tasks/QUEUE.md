@@ -69,6 +69,17 @@ gated rows (noting why), and treats FILLER rows as parallel/anytime slices. Rows
 > `label→export→transmission` on the heroes + cactus with default thresholds → eyeball each
 > `metrics_label.json` histogram; then M3 demo/gif becomes meaningful (per-material glow, pot dark).
 
+> 🎯 **SCOPED RUN (2026-07-25): take ONLY `tasks/2026-07-25-schema-v2-emission.md`** — SCHEMA v2:
+> add per-Gaussian `emission_r/g/b` to `MATERIAL_FIELDS`, bump `SCHEMA_VERSION 1→2`, and wire the
+> exporter + Godot importer + `relight.glsl` (unlit additive `color += emission`) **in ONE commit**
+> (the contract invariant — version bump + both sides together; all PLY I/O in `core/ply_io.py`).
+> Back-compat reader (v1 → emission=0); default 0 ⇒ **byte-identical render today**. Keeps `trans`,
+> adds `emission`, both render-supported — format provisioning for a future labeling/assignment path.
+> NO dep, NO runtime NN, NO populating emission (that waits on labeling). Gates: ply_io round-trip
+> (v2 + v1-back-compat), additive byte-compat, render no-op at emission=0 + additive at nonzero,
+> suite 155 green. Scope = this task ONLY; stop for planner reconcile. **ARMED** (`state.json`
+> armed:true).
+
 Last groomed:
 **2026-07-24 (label shipped)** — `label` material-classifier stage SHIPPED v0.28.0, planner verified
 GREEN (pytest 155, gate 3 pot-must-not-glow mutation-proved RED, 2 panel-caught BLOCKERs confirmed
