@@ -462,3 +462,35 @@ license; 3090/sm_86/cu124 fit; effort to fold into or replace decompose. Deliver
 `docs/2026-07-25-transmission-survey.md` → then a build decision. The heuristic `label` stage
 (v0.28.0) stays as-is (a working, dep-free coarse labeler); it is simply no longer the transmission
 strategy. Heuristic-v1 label run on the heroes left uncommitted (interim, redo after the survey).
+
+## 2026-07-25 — SCHEMA v2: add per-Gaussian `emission` channel (format provisioning)
+
+**Owner decision (explicit schema-change authorization).** Provision the material format for the
+two hard channels now, so that when a data-labeling / group-assignment path exists (owner: "manually
+label data or filter out and assign value to group"), the values just flow in — no format churn
+later. Transmission (`trans`) already exists and is render-supported; **add `emission`** and keep
+BOTH render-supported.
+
+- **New fields:** `emission_r/g/b` (f4) — RGB emissive radiance (any glow color), added to
+  `MATERIAL_FIELDS` in `core/schema.py`. RGB (not scalar×albedo) for generality — a glowing
+  flower/berry/fungus need not match albedo. `FIELD_RANGES["emission_*"]` = [0, ∞) (unbounded, but
+  finite/NaN-checked). Default **0** everywhere (no current stage populates it — emission is
+  authored later, or, per owner, faked at runtime by placing an actual emissive object; this channel
+  is the per-Gaussian option for when labeling exists).
+- **SCHEMA_VERSION 1 → 2** (`HEADER_COMMENT` → `splat_relight_schema 2`). This IS a schema change,
+  so the invariant applies: **exporter AND Godot importer updated in the SAME commit**; all PLY
+  bytes stay in `core/ply_io.py`.
+- **Back-compat reader:** `read_asset_ply` accepts BOTH v1 (no emission columns → emission=0) and v2
+  (emission present) — mirror the optional-column pattern used for the decompose `label` column, so
+  existing v1 assets/tests still load. Writer always emits v2 with emission (0 default).
+- **Runtime:** `relight.glsl` gains an **unlit additive emission term** (`color += emission`), after
+  the direct+back+ambient sum, NOT scaled by light/normal. Default 0 ⇒ **byte-for-byte-identical
+  render** for current all-zero-emission assets. The Godot importer + material buffer carry the new
+  channel (buffer grows one vec4 or repacks — implementer's call; document the diff).
+- **No new dependency, no runtime NN, author-time-agnostic.** Task:
+  `tasks/2026-07-25-schema-v2-emission.md`.
+
+**Why now / why safe:** it is pure forward-provisioning with a zero-default that cannot change any
+current render or asset behavior; doing the version bump once (rather than per-future-channel) keeps
+the contract clean. The transmission/SSS *estimation* stays DEFERRED (survey addendum) — this only
+readies the *format*, not a way to populate it.

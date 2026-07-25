@@ -333,3 +333,60 @@ one GPU re-decompose to measure whether the backlit cue is real on our assets.
 - Leaf reflectance+transmittance canopy inversion: https://www.sciencedirect.com/science/article/abs/pii/S0034425724000361
 - RT-Splatting (glass reflection/transmission, non-goal): https://arxiv.org/html/2605.18263
 - D1 companion (opaque decompose choice): docs/d1-survey-2026-07-12.md
+
+---
+
+## Addendum 2026-07-25 — owner reframe: the signal is SSS-like; two-level split; DEFERRED
+
+**Owner observation:** the captures *do* contain some backlit leaves, but the phenomenon reads
+**closer to subsurface scattering (SSS) than a cosine wrap**. That is exactly this survey's risk
+#5: the runtime wrap term is phenomenological, so fitting *its* parameter under-represents real
+scattering. Refined plan (folded, not yet built):
+
+**Two-level split (honors "intelligence at author time, cheap blend at runtime"):**
+- **Author-time:** fit a genuinely SSS-ish forward model (a simple dipole / two-term diffusion —
+  clean-room from SSD-GS's dipole math, NOT its GPL code) to the **backlit residual** the opaque
+  `decompose` cannot explain. That residual is the transmission/SSS cue and the owner confirms it
+  exists in the data.
+- **Runtime:** distill the author-time fit down to what the cheap blend can carry. Two honest
+  levers: (1) distill to the existing `trans` scalar (loses angular richness → looks wrap-y), or
+  (2) **enrich the runtime term slightly** — a two-term wrap or a cheap analytic dipole approx is
+  still NN-free, still "cheap blend," so it does not break the no-runtime-NN thesis. The SSS
+  observation argues for lever 2. This is the "new trick": author-time SSS intelligence → a
+  marginally richer but still-cheap runtime term.
+
+**The cue to build around (no classifier needed):** the opaque decompose's **per-Gaussian residual
+across backlit-vs-frontlit views**. A translucent leaf is the Gaussian the opaque model fits *well
+frontlit but wrong backlit*; that multi-view inconsistency **localizes AND quantifies** translucency
+for free. Fit the dipole term to it; distill to the (possibly enriched) runtime term.
+
+**Owner ratings of the other ideas:**
+- **Specialized classifier** — narrow help at most (flag SSS-candidate Gaussians); doesn't quantify
+  translucency; survey already showed classification-for-labels is statistically weak. Not the lead.
+- **LLM as knowledge base** — good only as a *physically-grounded prior* (species → leaf
+  transmittance ballpark, PROSPECT-style) to seed/regularize the fit. It is a prior about the
+  *species*, NOT a measurement of *this* leaf — hallucination risk means it may regularize but must
+  never override the pixels.
+
+**Status: DEFERRED.** Per owner, the per-Gaussian transmission/SSS fit + the eventual value
+assignment wait on a **data-labeling / group-assignment path** ("manually label data or filter out
+and assign value to group"). The constant-per-label `transmission` v1 (v0.28.0) stays the shipped
+floor. What we DO now is **provision the format** — keep `trans`, add an `emission` channel, and
+keep both render-supported — so that when a labeling/assignment path exists, the values just flow in
+(see `docs/decisions.md` 2026-07-25 schema-v2 entry).
+
+### Parked frontier — video / world models (owner note 2026-07-25)
+Owner's intuition: large video / world models very likely *encode* the material understanding we
+want (translucency, SSS, how light transports through foliage) — but they are **generative, not
+analytic**, and **not wired for extraction**. There is no clean interface to read out per-Gaussian
+(or even reliable per-pixel) material attributes; you would be probing a pixel-generator for a
+decomposition it never exposes. Honest state of the art: rich implicit priors, no structured
+material read-out. Two speculative angles if this is ever revisited (both carry the ArtiFixer
+"hallucinated, not measured" caveat — see `reference-splat-cleanup-tools` memory):
+1. **Synthetic backlit-view generation** — a video/world model relights the plant with the sun
+   *behind* it, manufacturing the backlit views our capture lacks; then fit `trans`/SSS to those.
+   Fills the identifiability gap, but the signal would be *invented*, so it must be gated against
+   any real backlit frames we do have and never presented as measured.
+2. **Feature/attention distillation** — use the model's internal features as a material prior to
+   regularize the inverse-rendering fit (again: prior, not measurement).
+Not actionable now (no extraction interface); recorded so the idea isn't re-derived from scratch.
