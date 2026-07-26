@@ -24,7 +24,7 @@ plugin, plus our relight compute pass (M2+). Requires the Forward+ backend.
   setup, not a plugin patch — the export matrix stays the ONE data conversion; a wrong-DATA
   orientation is still always export's bug.
 - Standard 3DGS `.ply` is GDGS-readable; our **extended schema is NOT** (needs the M2 relight
-  importer / compute pass to consume albedo/normal/rough/trans).
+  importer / compute pass to consume albedo/normal/rough/trans/emission).
 - `--headless` uses the dummy renderer (no GPU) → good only for data gates (`smoke_test.gd`).
   Real rendering needs `DISPLAY=:0` (the 3090). Screenshots are eyeball-only, never a gate.
 
@@ -34,7 +34,7 @@ _sync_scene_resources` (`addons/gdgs/runtime/render/gaussian_scene_registry.gd`)
 **resource-object identity** (`unique_resources` dict keyed on the node's `gaussian` resource):
 - **Heavy Gaussian data** (60 floats = **240 B/splat**: pos/scale/rot/opacity/SH) is uploaded to
   VRAM **once per unique resource** (`:90-93`); every further instance reuses `resource_start_index`
-  — no re-upload. **Our relight material buffer** (albedo/normal/rough/trans/world-pos, 48 B/splat)
+  — no re-upload. **Our relight material buffer** (albedo/normal/rough/trans/object-space-centered-pos/emission, 64 B/splat, schema v2 — world pos is reconstructed per-instance from the model matrix, which is why this buffer is shareable)
   is likewise **per unique resource, NOT per instance** (`relight_pass.gd:138`, `set_materials_multi`).
 - What DOES scale with instance count: a per-rendered-point **indirection array** = 2×int32 =
   **8 B/point/instance** (`:98-105`, maps each on-screen splat → which transform + which shared

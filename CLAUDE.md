@@ -49,10 +49,11 @@ Standard 3DGS fields (position, scale, rotation quat, opacity) **plus**:
 | `nx/ny/nz` | f32 | unit normal (shortest covariance axis, refined by decompose) |
 | `rough` | f32 | roughness [0,1] |
 | `trans` | f32 | transmission [0,1] — drives backlit/wrap term for thin foliage |
-| `label` | u8 | 0=ground 1=grass 2=leaf 3=bark (extend as needed) |
+| `emission_r/g/b` | f32 | additive unlit emissive radiance (schema v2); lower-bounded 0, upper UNBOUNDED. Zero for all current assets — format provisioning for a future authoring path |
+| `label` | u8 | 0=ground 1=grass 2=leaf 3=bark 4=opaque (extend as needed) |
 | `b{i}_r/g/b` | f32 | OPTIONAL: baked lighting-basis coefficients (mode B) |
 
-Binary little-endian PLY. PLY header comment: `splat_relight_schema 1`.
+Binary little-endian PLY. PLY header comment: `splat_relight_schema 2`.
 Any schema change bumps the version and updates exporter **and** Godot importer
 in the same commit. Reader/writer lives in `precompute/core/ply_io.py` only.
 
@@ -61,6 +62,7 @@ in the same commit. Reader/writer lives in `precompute/core/ply_io.py` only.
 direct = max(dot(N, L), 0)
 back   = trans * pow(max(dot(-N, L), 0) * 0.5 + 0.5, wrap_power)   # cheap wrap translucency
 color  = albedo * (direct + back) * light_color + albedo * ambient * ambient_sh(N)
+color += emission                                                 # v2: unlit additive, 0 today
 ```
 - `ambient` = the ambient slider; `ambient_sh(N)` = a **DC-normalized env shape** (unit
   sphere-mean luma), so the ambient term = slider × unit-mean env shape, i.e. the slider

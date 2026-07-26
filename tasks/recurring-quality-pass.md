@@ -4,6 +4,21 @@
 the queue is blocked or as a parallel slice. Banner each pass with its date + what was swept
 (prepend, keep history); this file is never marked SHIPPED.
 
+> **PASS 2026-07-26: doc-drift lens — CLAUDE.md contract summaries reconciled to schema v2 +
+> `4=opaque` (SHIPPED v0.29.1).** The human-read contract docs had lagged two shipped changes:
+> v0.28.0 (`label` enum gained `4=opaque`) and v0.29.0 (schema v2 emission channel + 48→64 B
+> material stride). Fixed in `CLAUDE.md` (root): added the `emission_r/g/b` schema-table row,
+> `4=opaque` on the label row, `splat_relight_schema 1`→`2`, and `color += emission` in the
+> runtime-shading pseudocode. Fixed in `godot/CLAUDE.md`: material buffer `48`→`64 B/splat schema
+> v2` (emission 4th vec4) + relabeled the 3rd vec4 `world-pos`→`object-space-centered-pos`
+> (world pos reconstructed per-instance from the model matrix — a judge-caught pre-existing
+> mislabel on the same line) + emission added to the compute-pass input prose. Every corrected
+> claim verified against code source-of-truth by an independent correctness judge
+> (`schema.py` MATERIAL_FIELDS/FIELD_RANGES/LABELS/SCHEMA_VERSION, `relight.glsl:241`,
+> `relight_pass.gd:164` `pc*64`). Docs-only — zero code/test delta, `smoke.sh` not required.
+> **Remaining drift (NOT this slice — code-comment lens, later pass):** stale `*48` comments at
+> `godot/relight/tools/carpet_smoke.gd:13` + `godot/relight/relight_ply_loader.gd:130`.
+>
 > **PASS 2026-07-17 (run #10): slice-4 — GDGS −180°Z neutralization in the demo/gif render tools
 > (SHIPPED v0.19.1).** Added `gs.transform = Transform3D.IDENTITY` after `add_child` in
 > `render_orbit.gd` + `render_sparkle.gd`, mirroring the proven `render_matrix.gd:210` pattern.

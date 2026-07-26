@@ -5,6 +5,25 @@ All notable changes. Versions are bumped by the dark-factory release ritual
 
 ## [Unreleased]
 
+## [0.29.1] — 2026-07-26
+- **Doc-drift sweep — CLAUDE.md contract summaries brought in line with schema v2 + `4=opaque`**
+  (`tasks/recurring-quality-pass.md`, doc-drift lens; S/low — docs only, no code/test delta).
+  The human-read contract summaries had lagged two shipped changes: v0.28.0 (`label` enum gained
+  `4=opaque`) and v0.29.0 (schema v2 emission channel + 48→64 B material stride). Every corrected
+  claim was verified against the code source of truth by an independent correctness judge.
+- **`CLAUDE.md` (root):** schema table gains the `emission_r/g/b` row (additive unlit radiance,
+  lower-bounded 0 / upper UNBOUNDED, zero for all current assets — matches `schema.py`
+  `MATERIAL_FIELDS`/`FIELD_RANGES`); `label` row now reads `…3=bark 4=opaque` (matches
+  `schema.py` `LABELS`); PLY header-comment reference `splat_relight_schema 1` → `2` (matches
+  `SCHEMA_VERSION`); runtime-shading pseudocode appends `color += emission  # v2: unlit additive,
+  0 today` (matches `relight.glsl:241`, applied after the direct+back+ambient sum, RAW-mode-safe).
+- **`godot/CLAUDE.md`:** relight material buffer corrected `48 B` → `64 B/splat, schema v2` with
+  emission as the 4th vec4 (matches `relight_pass.gd:164` `pc * 64` stride assert); the 3rd vec4
+  relabeled `world-pos` → `object-space-centered-pos` (world position is reconstructed per-instance
+  from the model matrix — which is precisely why the buffer is shareable per unique resource;
+  judge-caught pre-existing mislabel on the same line); compute-pass input prose now lists
+  `emission`. No pipeline/render behavior change — `smoke.sh` not required (docs only).
+
 ## [0.29.0] — 2026-07-26
 - **SCHEMA v2 — per-Gaussian `emission` channel (format provisioning)**
   (`tasks/2026-07-25-schema-v2-emission.md`; M/medium-high — owner-authorized schema change
