@@ -519,3 +519,21 @@ says version==2. Recorded, not scheduled.
 
 **Planner remainder:** re-export the heroes to v2 (emission=0) so built assets carry the v2 header —
 NO RUSH, the v1 mirrors keep loading via the back-compat reader (proven live above).
+
+## 2026-07-26 — landscape notes: compression option + shading-cost tradeoff (named honestly)
+
+Two technical positioning notes from a scan of other Gaussian rendering systems (competitive
+specifics kept out of this public log):
+
+- **Compression — watch-item, not adopted.** We have NO compression story today: the built asset is
+  a custom uncompressed extended `.vply`. **SOGS** (sorted / self-organizing Gaussian compression)
+  is a known option directly relevant to the ≤1.5M-splat carpet perf + VRAM target (see the
+  instancing memory model in `godot/CLAUDE.md`). Not adopted; recorded as the obvious compression
+  lever if the carpet ever needs it.
+- **Shading tradeoff — name it, don't hide it (honest-framing).** splatworld runtime shading is
+  **cost-first**: one cheap raster **wrap-term** written into the GDGS rasterizer's per-splat color
+  buffer — no NN, 60 fps @ 1080p, ≤1.5M splats (the core thesis). The alternative approach in the
+  field is **correctness-first**: ray-dependent, path-traced splat shading that is physically correct
+  under moving lights but far more expensive. Our wrap-term (and the deferred SSS-distillation plan,
+  see the 2026-07-25 transmission survey) is deliberately the cost-first side of that trade. This is
+  a chosen limitation, stated plainly, not a gap to paper over.
