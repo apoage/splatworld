@@ -238,6 +238,7 @@ def subset(g: ply_io.AssetGaussians, keep: np.ndarray) -> ply_io.AssetGaussians:
         trans=g.trans[keep],
         label=g.label[keep],
         basis=(None if g.basis is None else g.basis[keep]),
+        emission=(None if g.emission is None else g.emission[keep]),
     )
 
 

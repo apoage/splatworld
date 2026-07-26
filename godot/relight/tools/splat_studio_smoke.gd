@@ -22,7 +22,7 @@ const SplatStudio = preload("res://relight/splat_studio.gd")
 const TINY_A := "user://splat_studio_tiny_a.vply"
 const TINY_B := "user://splat_studio_tiny_b.vply"
 const TINY_C := "user://splat_studio_tiny_c.vply"
-const MATERIAL_BYTES := 48
+const MATERIAL_BYTES := 64            # 4 x vec4 (schema v2: +emission)
 const BYTES_PER_SPLAT := 240
 
 

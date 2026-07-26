@@ -2,7 +2,9 @@
 extends RefCounted
 class_name RelightPlyLoader
 
-# Loads an extended `splat_relight_schema 1` PLY into a RelightGaussianResource.
+# Loads an extended `splat_relight_schema` PLY (v1 or v2) into a RelightGaussianResource.
+# v2 adds per-Gaussian emission_r/g/b; v1 files carry no emission columns and load with
+# emission = 0 (BOTH versions accepted so pre-v2 mirrors keep loading).
 #
 # REUSES the vendored GDGS BinaryPlyReader + GaussianResourceBuilder verbatim so
 # the standard geometry (centering / covariance / std430 packing) is byte-identical
@@ -21,8 +23,14 @@ const GaussianResourceBuilder = preload("res://addons/gdgs/importers/builders/ga
 const RelightGaussianResourceScript = preload("res://relight/relight_gaussian_resource.gd")
 
 const SH_C0 := 0.28209479177387814          # matches precompute gaussmath.SH_C0
-const SCHEMA_VERSION := 1
+# Current schema version; the reader stays back-compatible with v1 (see SUPPORTED_VERSIONS).
+const SCHEMA_VERSION := 2
+const SUPPORTED_VERSIONS := [1, 2]           # v1 (no emission) + v2 (emission) both load
 const SH_FLOAT_COUNT := 48
+# Per-splat material buffer: 4 vec4 = 16 floats = 64 bytes/splat (v2 grew it by one vec4
+# for emission; v1 was 3 vec4 / 48 B). MUST match Material in relight.glsl + MATERIAL_BYTES
+# in relight_pass.gd / relight_smoke.gd.
+const MATERIAL_FLOATS := 16
 
 # Fields required by the splat_relight schema (all float except label = uchar).
 const REQUIRED_FLOATS := [
@@ -41,8 +49,8 @@ static func load(path: String) -> RelightGaussianResource:
 	if ver < 0:
 		push_error("[relight] %s: missing 'comment splat_relight_schema N' header" % path)
 		return null
-	if ver != SCHEMA_VERSION:
-		push_error("[relight] %s: schema version mismatch (file v%d, loader v%d)" % [path, ver, SCHEMA_VERSION])
+	if not SUPPORTED_VERSIONS.has(ver):
+		push_error("[relight] %s: unsupported schema version (file v%d, loader reads %s)" % [path, ver, SUPPORTED_VERSIONS])
 		return null
 
 	# (1b) parse + require binary_little_endian (BinaryPlyReader enforces this).
@@ -65,6 +73,9 @@ static func load(path: String) -> RelightGaussianResource:
 			push_error("[relight] %s: missing required property '%s'" % [path, name])
 			return null
 	var has_label: bool = property_map.has("label")
+	# v2 emission columns are OPTIONAL (absent in v1) -> default 0 when missing.
+	var has_emission: bool = property_map.has("emission_r") \
+		and property_map.has("emission_g") and property_map.has("emission_b")
 
 	var count := int(vertex.get("count", 0))
 	var stride := int(vertex.get("stride", 0))
@@ -94,6 +105,9 @@ static func load(path: String) -> RelightGaussianResource:
 	var o_rough := int(property_map["rough"]["offset"])
 	var o_trans := int(property_map["trans"]["offset"])
 	var o_label := int(property_map["label"]["offset"]) if has_label else -1
+	var o_er := int(property_map["emission_r"]["offset"]) if has_emission else -1
+	var o_eg := int(property_map["emission_g"]["offset"]) if has_emission else -1
+	var o_eb := int(property_map["emission_b"]["offset"]) if has_emission else -1
 
 	# Canonical arrays that GDGS's builder centers + packs.
 	var canonical := GaussianResourceBuilder.create_canonical(count)
@@ -103,19 +117,20 @@ static func load(path: String) -> RelightGaussianResource:
 	var opacities: PackedFloat32Array = canonical["opacities"]
 	var sh_coeffs: PackedFloat32Array = canonical["sh_coeffs"]
 
-	# Our per-splat material buffer (3 vec4 = 12 floats) + raw arrays for the gate.
+	# Our per-splat material buffer (4 vec4 = 16 floats = 64 bytes) + raw arrays for the gate.
 	# Layout (std430, MUST match Material in relight.glsl):
-	#   vec4 albedo_rough : rgb = albedo, w = rough
-	#   vec4 normal_trans : xyz = object-space normal, w = trans
-	#   vec4 pos_label    : xyz = object-space CENTERED position, w = label
+	#   vec4 albedo_rough : rgb = albedo, w = rough        (floats 0..3,   bytes 0..15)
+	#   vec4 normal_trans : xyz = object-space normal, w = trans (floats 4..7, bytes 16..31)
+	#   vec4 pos_label    : xyz = object-space CENTERED position, w = label (floats 8..11, bytes 32..47)
+	#   vec4 emission     : rgb = emissive radiance (schema v2), w = pad (floats 12..15, bytes 48..63)
 	# The position slot is filled AFTER GaussianResourceBuilder.build() so it carries
 	# the SAME centered object-space position the GDGS render path uses (the builder
 	# subtracts the per-asset centroid); the flashlight/point-light pass transforms it
-	# to world with the same instance matrix already used for the normal. This is our
-	# GPU buffer layout, NOT the PLY schema (.vply already stores x/y/z) -> no
-	# schema-version bump.
+	# to world with the same instance matrix already used for the normal. Emission was
+	# appended as the 4th vec4 so the pos_label slot's byte offset (32) is UNCHANGED. This
+	# is our GPU buffer layout; the .vply schema version (2) tracks the on-disk columns.
 	var attr := PackedFloat32Array()
-	attr.resize(count * 12)
+	attr.resize(count * MATERIAL_FLOATS)
 	var albedo_rgb := PackedFloat32Array()
 	albedo_rgb.resize(count * 3)
 	var normal_xyz := PackedFloat32Array()
@@ -124,6 +139,8 @@ static func load(path: String) -> RelightGaussianResource:
 	rough_arr.resize(count)
 	var trans_arr := PackedFloat32Array()
 	trans_arr.resize(count)
+	var emission_rgb := PackedFloat32Array()
+	emission_rgb.resize(count * 3)
 	var label_arr := PackedByteArray()
 	label_arr.resize(count)
 
@@ -164,6 +181,10 @@ static func load(path: String) -> RelightGaussianResource:
 		var nz := data.decode_float(base + o_nz)
 		var ro := data.decode_float(base + o_rough)
 		var tr := data.decode_float(base + o_trans)
+		# v2 emission (0 for v1 files / when the columns are absent).
+		var er := data.decode_float(base + o_er) if has_emission else 0.0
+		var eg := data.decode_float(base + o_eg) if has_emission else 0.0
+		var eb := data.decode_float(base + o_eb) if has_emission else 0.0
 
 		var a3 := i * 3
 		albedo_rgb[a3 + 0] = ar
@@ -174,9 +195,12 @@ static func load(path: String) -> RelightGaussianResource:
 		normal_xyz[a3 + 2] = nz
 		rough_arr[i] = ro
 		trans_arr[i] = tr
+		emission_rgb[a3 + 0] = er
+		emission_rgb[a3 + 1] = eg
+		emission_rgb[a3 + 2] = eb
 		label_arr[i] = data[base + o_label] if has_label else 0
 
-		var m := i * 12
+		var m := i * MATERIAL_FLOATS
 		attr[m + 0] = ar
 		attr[m + 1] = ag
 		attr[m + 2] = ab
@@ -187,6 +211,10 @@ static func load(path: String) -> RelightGaussianResource:
 		attr[m + 7] = tr
 		# m+8..11 (object-space position + label) filled after build (below), so the
 		# packed position matches the builder's CENTERED geometry.
+		attr[m + 12] = er
+		attr[m + 13] = eg
+		attr[m + 14] = eb
+		attr[m + 15] = 0.0           # pad (vec4.w)
 
 	# Byte-identical GDGS build (centering / covariance / std430 packing).
 	var build_result := GaussianResourceBuilder.build(canonical)
@@ -200,7 +228,7 @@ static func load(path: String) -> RelightGaussianResource:
 	# matrix consume; w carries the label for possible future per-light masking.
 	var centered: PackedVector3Array = base_res.xyz
 	for i in count:
-		var m := i * 12
+		var m := i * MATERIAL_FLOATS
 		attr[m + 8] = centered[i].x
 		attr[m + 9] = centered[i].y
 		attr[m + 10] = centered[i].z
@@ -218,6 +246,7 @@ static func load(path: String) -> RelightGaussianResource:
 	res.normal_xyz = normal_xyz
 	res.rough = rough_arr
 	res.trans = trans_arr
+	res.emission_rgb = emission_rgb
 	res.label = label_arr
 	return res
 

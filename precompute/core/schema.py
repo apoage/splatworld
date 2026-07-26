@@ -12,8 +12,19 @@ Rules (from CLAUDE.md, do not re-litigate):
 - Binary little-endian PLY; header carries the comment `splat_relight_schema N`.
 """
 
-SCHEMA_VERSION = 1
+# Version history:
+#   1 — initial extended schema (albedo/normal/rough/trans/label [+optional basis]).
+#   2 — add per-Gaussian emission_r/g/b (f32) after trans (PURELY ADDITIVE: v1 files
+#       load with emission=0; a v1 asset re-exported as v2 with emission=0 keeps every
+#       non-emission column byte-identical). Nothing populates emission yet — it is
+#       format provisioning for a future authoring/labeling path (see the 2026-07-25
+#       schema-v2 decision). read_asset_ply stays back-compatible with v1.
+SCHEMA_VERSION = 2
 HEADER_COMMENT = f"splat_relight_schema {SCHEMA_VERSION}"
+
+# Reader back-compat: v1 files (no emission columns) still load — the reader accepts
+# any version in this set and defaults emission to zeros when the columns are absent.
+SUPPORTED_READ_VERSIONS = frozenset({1, SCHEMA_VERSION})
 
 # File extension (no leading dot) for OUR non-vanilla extended splat files — the
 # built `asset.vply` and the `decompose.vply` intermediate, and their Godot mirror.
@@ -46,6 +57,10 @@ MATERIAL_FIELDS = [
     ("nx", "f4"), ("ny", "f4"), ("nz", "f4"),                    # unit normal
     ("rough", "f4"),                                             # [0,1]
     ("trans", "f4"),                                             # [0,1] transmission
+    # v2: additive emissive radiance (unlit). Appended AFTER trans so a v1->v2 diff is
+    # purely additive. Lower-bounded at 0, NOT clamped to 1 (emissive radiance can
+    # exceed 1). Zero for all current assets; a future authoring path populates it.
+    ("emission_r", "f4"), ("emission_g", "f4"), ("emission_b", "f4"),
 ]
 
 LABEL_FIELD = ("label", "u1")  # u8
@@ -97,6 +112,9 @@ FIELD_RANGES = {
     "albedo_r": (0.0, 4.0), "albedo_g": (0.0, 4.0), "albedo_b": (0.0, 4.0),
     "rough": (0.0, 1.0),
     "trans": (0.0, 1.0),
+    # emission is unlit additive radiance: lower-bounded at 0, upper UNBOUNDED (finite/
+    # NaN checked, not clamped to 1 — an emissive surface can be brighter than white).
+    "emission_r": (0.0, None), "emission_g": (0.0, None), "emission_b": (0.0, None),
     "opacity": (None, None),  # logit space, unbounded
 }
 

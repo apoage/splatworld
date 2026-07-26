@@ -37,6 +37,7 @@ struct Material {
 	vec4 albedo_rough; // rgb = albedo (SH deg0), w = roughness
 	vec4 normal_trans; // xyz = object-space unit normal, w = transmission
 	vec4 pos_label;    // xyz = object-space CENTERED position, w = label
+	vec4 emission;     // rgb = emissive radiance (schema v2, unlit additive), w = pad
 };
 
 layout(std430, set = 0, binding = 3) restrict readonly buffer MaterialBuffer {
@@ -232,6 +233,12 @@ void main() {
 	// fallback -> env-on vs env-off differ in directional SHAPE, not overall energy.
 	vec3 ambient_rgb = (pc.misc.w != 0) ? pc.light_color.w * ambient_sh(N) : vec3(ambient);
 	vec3 color = albedo * (direct + back) * light_color + albedo * ambient_rgb;
+
+	// Schema v2 emission: unlit additive term, applied AFTER the direct+back+ambient sum
+	// and NOT multiplied by light/normal/ambient. Zero for every current asset, so this is
+	// byte-for-byte a no-op today; a nonzero emission adds independent of light direction.
+	// (RAW mode returned above, so emission never leaks into the raw/albedo readout.)
+	color += m.emission.rgb;
 
 	// Local point/spot lights (flashlight; Moon-Stone fireballs later). Each ADDS a
 	// second `direct + back` evaluation with a per-splat local L, using the SAME

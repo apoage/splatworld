@@ -5,6 +5,44 @@ All notable changes. Versions are bumped by the dark-factory release ritual
 
 ## [Unreleased]
 
+## [0.29.0] — 2026-07-26
+- **SCHEMA v2 — per-Gaussian `emission` channel (format provisioning)**
+  (`tasks/2026-07-25-schema-v2-emission.md`; M/medium-high — owner-authorized schema change
+  2026-07-25). Provisions the material format so a future data-labeling / group-assignment
+  path can populate `trans` AND `emission` without format churn. **Nothing populates emission
+  yet** (export writes zeros); with emission=0 the render is **byte-for-byte identical** to
+  v0.28.0. Honors the contract invariant: `SCHEMA_VERSION` bump + exporter + Godot importer +
+  shader all in **one commit**; all PLY byte I/O stays in `core/ply_io.py`.
+- **`schema.py`:** `SCHEMA_VERSION` **1 → 2** (`HEADER_COMMENT` → `splat_relight_schema 2`);
+  `emission_r/g/b` (f32) appended to `MATERIAL_FIELDS` **after `trans`** (purely additive).
+  `FIELD_RANGES` `emission_*` = `(0.0, None)` — lower-bounded 0, **upper UNBOUNDED**
+  (finite/NaN/negative caught by `validate_ranges`; radiance may exceed 1, never clamped).
+  `SUPPORTED_READ_VERSIONS = {1, 2}`.
+- **`core/ply_io.py`:** `write_asset_ply` always writes v2 (emission columns; caller-omitted →
+  zeros). `read_asset_ply` **back-compatible** — v1 files (or header `splat_relight_schema 1`)
+  load with `emission = zeros(N,3)`; v2 reads the columns; unknown versions HARD-REJECT
+  (mirrors the optional-column pattern already used for the decompose `label` column).
+  `AssetGaussians` gains `emission`. A v1→v2 diff is purely additive: every non-emission column
+  is byte-identical (verified on real `pxl_131945` / `pxl_144634` assets).
+- **`stages/export.py`:** threads `emission=zeros`; emission range added to `metrics_export.json`
+  with a finite/NaN/≥0 gate that raises `SystemExit` on bad emission (no asset written).
+  `tools/clean_relight.py` carries emission through the keep-mask subset.
+- **Godot importer + runtime:** `relight_ply_loader.gd` parses the emission columns (default 0,
+  accepts BOTH v1 and v2 `.vply`); the per-splat material buffer grows **48 → 64 B** (4th vec4 =
+  emission; `pos_label` stays at byte 32, so the flashlight world-pos transform + pos-slot gate
+  are untouched). `MATERIAL_BYTES = 64` across `relight_smoke.gd` / `carpet_smoke.gd` /
+  `splat_studio_smoke.gd`; sign/flashlight gate material builders grown to 16 floats. Layout
+  documented in `docs/2026-07-26-handoff-schema-v2-emission-v0.29.0.md` (planner folds into
+  `docs/decisions.md`).
+- **`relight.glsl`:** unlit additive `color += m.emission.rgb;` **after** the direct+back+ambient
+  sum, NOT multiplied by light/normal/ambient. RAW/viz modes `return` before it (no leak).
+  emission=0 ⇒ `x + 0.0 == x` (byte-identical).
+- **Gates:** `relight_smoke.gd` asserts emission present/finite/≥0/=0-on-v1 (`quit(1)` on fail).
+  NEW `precompute/tests/test_schema_v2_emission.py` (8 tests: v2 round-trip incl. values >1,
+  v1 back-compat, additive byte-compat, range fail-close, shader source-scan no-op guard).
+  Suite **163 passed** (155 baseline + 8). Independently panel-verified (correctness + regression
+  + fail-closed judges + flow-verifier) — no BLOCKER/MAJOR.
+
 ## [0.28.0] — 2026-07-24
 - **`label` stage — per-Gaussian material classifier (heuristic v1)**
   (`tasks/2026-07-24-label-material-classifier.md`; M/medium risk — new pipeline stage +

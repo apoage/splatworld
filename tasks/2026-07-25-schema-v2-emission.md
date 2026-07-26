@@ -1,3 +1,14 @@
+> **STATUS (2026-07-26): SHIPPED as v0.29.0.** Schema v1→v2 additive `emission_r/g/b` channel —
+> `SCHEMA_VERSION` bump + `core/schema.py` + `core/ply_io.py` (back-compat reader, purely additive
+> writer) + `stages/export.py` (emission metric gate) + Godot importer (`relight_ply_loader.gd`,
+> material buffer 48→64 B) + `relight.glsl` (unlit additive `color += emission`) — all in ONE commit.
+> emission=0 ⇒ byte-identical render; nothing populates emission yet (scope held). Suite **163 passed**
+> (155 + 8 new). Independently panel-verified GREEN (correctness + regression + fail-closed judges +
+> flow-verifier, no BLOCKER/MAJOR; byte-additivity + version fail-close reproduced on real
+> `pxl_131945`/`pxl_144634`). Handoff `docs/2026-07-26-handoff-schema-v2-emission-v0.29.0.md`.
+> **Planner follow-ups:** fold the buffer layout into `docs/decisions.md`; re-export heroes to v2
+> (emission=0). Nothing pushed (`allow_push:false`).
+
 # Schema v2 — add per-Gaussian `emission` channel (format provisioning)
 
 **Size/risk:** M / medium-high (SCHEMA-VERSION bump — the contract invariant; touches `core/schema.py`

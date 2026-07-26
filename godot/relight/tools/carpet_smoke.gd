@@ -43,7 +43,7 @@ const HERO_B := "res://gs_assets/pxl_131945.vply"
 const TINY_A := "user://carpet_smoke_tiny_a.vply"
 const TINY_B := "user://carpet_smoke_tiny_b.vply"
 const BYTES_PER_SPLAT := 240
-const MATERIAL_BYTES := 48
+const MATERIAL_BYTES := 64            # 4 x vec4 (schema v2: albedo_rough, normal_trans, pos_label, emission)
 
 # Fixed instance transforms authored by every happy-path (A, B, A order). Non-identity so
 # the D3 check is meaningful.
@@ -149,7 +149,7 @@ func _run_coupling(problems: Array[String], tag: String, path_a: String, path_b:
 	if concat_size != sum_attr:
 		problems.append("[%s] concat material %d != Σ attr_data_byte %d" % [tag, concat_size, sum_attr])
 	if concat_size != unique_pts * MATERIAL_BYTES:
-		problems.append("[%s] concat material %d != unique_pts*48 %d" % [tag, concat_size, unique_pts * MATERIAL_BYTES])
+		problems.append("[%s] concat material %d != unique_pts*%d %d" % [tag, concat_size, MATERIAL_BYTES, unique_pts * MATERIAL_BYTES])
 	if RelightPass._material_count != unique_pts:
 		problems.append("[%s] _material_count %d != unique_pts %d" % [tag, RelightPass._material_count, unique_pts])
 

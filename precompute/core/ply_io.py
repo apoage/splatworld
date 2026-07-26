@@ -128,6 +128,10 @@ class AssetGaussians:
     trans: np.ndarray      # (N,)  f32  [0,1]
     label: np.ndarray      # (N,)  u8
     basis: np.ndarray | None = None   # (N, n_basis, 3) f32 or None
+    # v2: additive emissive radiance (unlit), >= 0 unbounded. None => treated as zeros
+    # on write (v1 callers pass nothing); read_asset_ply always returns a concrete array
+    # (zeros for v1 files that carry no emission columns).
+    emission: np.ndarray | None = None   # (N,3) f32 or None
 
     @property
     def count(self) -> int:
@@ -219,6 +223,12 @@ def write_asset_ply(path: str, g: AssetGaussians) -> None:
     out["nx"], out["ny"], out["nz"] = g.normal[:, 0], g.normal[:, 1], g.normal[:, 2]
     out["rough"] = g.rough
     out["trans"] = g.trans
+    # v2 emission: default to zeros when the caller passes none (v1 callers). The
+    # columns are always written, so every asset on disk is v2.
+    emission = (np.zeros((g.count, 3), np.float32) if g.emission is None
+                else np.asarray(g.emission, np.float32).reshape(g.count, 3))
+    out["emission_r"], out["emission_g"], out["emission_b"] = (
+        emission[:, 0], emission[:, 1], emission[:, 2])
     out["label"] = g.label.astype(np.uint8)
     for b in range(g.n_basis):
         out[f"b{b}_r"] = g.basis[:, b, 0]
@@ -246,13 +256,22 @@ def read_asset_ply(path: str) -> AssetGaussians:
         raise ValueError(
             f"{path}: not a splat_relight asset PLY "
             f"(missing '{schema.HEADER_COMMENT}' header comment)")
-    if ver != schema.SCHEMA_VERSION:
+    # Back-compat: accept every supported version (v1 has no emission columns; v2 does).
+    # An unknown version still fails loudly rather than loading with wrong field semantics.
+    if ver not in schema.SUPPORTED_READ_VERSIONS:
         raise ValueError(
-            f"{path}: schema version mismatch — file is v{ver}, "
-            f"this code expects v{schema.SCHEMA_VERSION}")
+            f"{path}: schema version mismatch — file is v{ver}, this code reads "
+            f"v{sorted(schema.SUPPORTED_READ_VERSIONS)}")
     n_basis = sum(1 for nm in names if nm.startswith("b") and nm.endswith("_r") and nm[1:-2].isdigit())
     def col(*ns):
         return np.stack([arr[n] for n in ns], axis=-1).astype(np.float32)
+    # OPTIONAL emission columns (mirror the decompose `label` optional-column pattern):
+    # present in v2 files, absent in v1 -> default to zeros so v1 assets still load.
+    _EMISSION_COLS = ("emission_r", "emission_g", "emission_b")
+    if all(c in names for c in _EMISSION_COLS):
+        emission = col(*_EMISSION_COLS)
+    else:
+        emission = np.zeros((int(arr.shape[0]), 3), np.float32)
     basis = None
     if n_basis:
         basis = np.stack(
@@ -270,6 +289,7 @@ def read_asset_ply(path: str) -> AssetGaussians:
         trans=arr["trans"].astype(np.float32),
         label=arr["label"].astype(np.uint8),
         basis=basis,
+        emission=emission,
     )
 
 

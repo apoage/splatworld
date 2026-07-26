@@ -148,7 +148,7 @@ static func clear_materials() -> void:
 #
 # REJECT-ON-DOUBT (fail-closed): a net-new gate must not silently ship a shortened /
 # misaligned buffer. If ANY element is null, not a resource, or has an inconsistent
-# attr_data_byte size (!= point_count * 48) or non-positive point_count, this ABORTS
+# attr_data_byte size (!= point_count * 64) or non-positive point_count, this ABORTS
 # leaving _material_bytes/_material_count/_material_version UNCHANGED and returns false —
 # NEVER drop-and-continue (a dropped element would slide every later variant's region).
 # Returns true on success.
@@ -161,7 +161,7 @@ static func set_materials_multi(resources: Array) -> bool:
 			return false
 		var ab: PackedByteArray = res.attr_data_byte
 		var pc := int(res.point_count)
-		if pc <= 0 or ab.size() != pc * 48: # 48 = 3 x vec4 material stride
+		if pc <= 0 or ab.size() != pc * 64: # 64 = 4 x vec4 material stride (v2: +emission)
 			push_error("[relight] set_materials_multi: resource attr/count mismatch (pc=%d attr=%d) -> abort" % [pc, ab.size()])
 			return false
 		merged.append_array(ab)

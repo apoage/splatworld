@@ -116,13 +116,15 @@ def test_read_asset_rejects_missing_schema_comment(tmp_path):
         ply_io.read_asset_ply(str(q))
 
 
-def test_read_asset_rejects_wrong_schema_version(tmp_path):
+def test_read_asset_rejects_unsupported_schema_version(tmp_path):
+    # v1 is now accepted (back-compat); only a version OUTSIDE the supported set is
+    # rejected. Bump the header to v99 (unknown) and expect a loud failure.
     g = _synthetic()
     p = tmp_path / "asset.ply"
     ply_io.write_asset_ply(str(p), g)
     raw = p.read_bytes()
-    # same byte length keeps the data offset intact — flip only the version digit
-    bad = raw.replace(b"splat_relight_schema 1", b"splat_relight_schema 2", 1)
+    marker = f"splat_relight_schema {schema.SCHEMA_VERSION}".encode()
+    bad = raw.replace(marker, b"splat_relight_schema 99", 1)
     assert bad != raw, "test setup: schema comment not found"
     q = tmp_path / "wrong_version.ply"
     q.write_bytes(bad)

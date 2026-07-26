@@ -329,6 +329,10 @@ def main():
         trans=np.full(n, args.trans, np.float32),
         label=label_arr,
         basis=None,
+        # v2 schema: emission is format-provisioned but unpopulated (no stage authors it
+        # yet), so export writes zeros. write_asset_ply would default None to zeros too;
+        # we pass an explicit array so the metric / range gate below has something to check.
+        emission=np.zeros((n, 3), np.float32),
     )
     # ---- metrics + validation computed from the IN-MEMORY asset ----
     # ALL fail-closed gates run BEFORE any write, so a re-export that newly violates
@@ -342,6 +346,9 @@ def main():
         "decompose_mode": decompose_mode,
         "albedo": stats(albedo), "normal_unit_err": float(
             np.abs(np.linalg.norm(asset.normal, axis=1) - 1.0).max()),
+        # emission range (finite/NaN/>=0): the stage metric that FAILS if emission ever
+        # went bad. All zeros today (nothing populates it), but the gate is non-vacuous.
+        "emission": stats(asset.emission),
         # neutral path: constant rough (scalar, unchanged from M1); decompose: per-Gaussian stats
         "rough": (stats(rough_arr) if decompose_mode else args.rough),
         "trans": args.trans, "label": args.label,
@@ -352,7 +359,8 @@ def main():
         "label_source": ("decompose" if label_from_decompose else "flag"),
         "label_histogram": {schema.LABELS.get(int(lid), f"label_{int(lid)}"): int(c)
                             for lid, c in zip(*np.unique(label_arr, return_counts=True))},
-        "any_nan": bool(np.isnan(xyz_g).any() or np.isnan(albedo).any() or np.isnan(normal_g).any()),
+        "any_nan": bool(np.isnan(xyz_g).any() or np.isnan(albedo).any()
+                        or np.isnan(normal_g).any() or np.isnan(asset.emission).any()),
         "prune": prune_info,
     }
 
@@ -454,6 +462,8 @@ def main():
     range_problems = schema.validate_ranges({
         "albedo_r": asset.albedo[:, 0], "albedo_g": asset.albedo[:, 1], "albedo_b": asset.albedo[:, 2],
         "rough": asset.rough, "trans": asset.trans, "opacity": asset.opacity,
+        # emission: lower-bounded 0, upper unbounded; validate_ranges still catches NaN/Inf/negative.
+        "emission_r": asset.emission[:, 0], "emission_g": asset.emission[:, 1], "emission_b": asset.emission[:, 2],
     }, albedo_max=(1.0 if decompose_mode else 4.0))
     if range_problems:
         raise SystemExit("[export] FATAL: attribute range violations: " + "; ".join(range_problems))

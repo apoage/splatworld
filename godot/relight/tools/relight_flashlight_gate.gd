@@ -146,13 +146,13 @@ func _build_synthetic():
 		return null
 	var base: GaussianResource = build["resource"]
 
-	# Material buffer: 3 vec4 / splat (albedo_rough, normal_trans, pos_label). Position
-	# from the builder's centered geometry (base.xyz == 0 here).
+	# Material buffer: 4 vec4 / splat (albedo_rough, normal_trans, pos_label, emission).
+	# Position from the builder's centered geometry (base.xyz == 0 here); emission = 0.
 	var attr := PackedFloat32Array()
-	attr.resize(N_SPLATS * 12)
+	attr.resize(N_SPLATS * 16)
 	var centered: PackedVector3Array = base.xyz
 	for i in N_SPLATS:
-		var m := i * 12
+		var m := i * 16
 		attr[m + 0] = ALBEDO
 		attr[m + 1] = ALBEDO
 		attr[m + 2] = ALBEDO
@@ -165,6 +165,10 @@ func _build_synthetic():
 		attr[m + 9] = centered[i].y
 		attr[m + 10] = centered[i].z
 		attr[m + 11] = 0.0           # label
+		attr[m + 12] = 0.0           # emission.r
+		attr[m + 13] = 0.0           # emission.g
+		attr[m + 14] = 0.0           # emission.b
+		attr[m + 15] = 0.0           # pad
 
 	var res := RelightGaussianResourceScript.new()
 	res.point_count = base.point_count

@@ -28,8 +28,8 @@ const NORM_TOL := 1e-4                # unit sphere-mean luma tolerance
 
 const FLOATS_PER_SPLAT := 60          # GDGS std430 struct
 const BYTES_PER_SPLAT := 240
-const MATERIAL_BYTES := 48            # 3 x vec4 (albedo_rough, normal_trans, pos_label)
-const SCHEMA_VERSION := 1
+const MATERIAL_BYTES := 64            # 4 x vec4 (albedo_rough, normal_trans, pos_label, emission)
+const SUPPORTED_VERSIONS := [1, 2]    # v1 (no emission) + v2 (emission) both load; emission=0 on v1
 
 
 func _asset() -> String:
@@ -61,8 +61,8 @@ func _initialize() -> void:
 	var is_gs := res is GaussianResource
 	if not is_gs:
 		problems.append("not a GaussianResource")
-	if res.relight_schema_version != SCHEMA_VERSION:
-		problems.append("schema_version=%d (want %d)" % [res.relight_schema_version, SCHEMA_VERSION])
+	if not SUPPORTED_VERSIONS.has(res.relight_schema_version):
+		problems.append("schema_version=%d (want one of %s)" % [res.relight_schema_version, SUPPORTED_VERSIONS])
 
 	var count: int = res.point_count
 	print("[relight-smoke] point_count=%d  is_gs=%s  schema=%d" % [count, is_gs, res.relight_schema_version])
@@ -86,6 +86,8 @@ func _initialize() -> void:
 		problems.append("rough=%d (want %d)" % [res.rough.size(), count])
 	if res.trans.size() != count:
 		problems.append("trans=%d (want %d)" % [res.trans.size(), count])
+	if res.emission_rgb.size() != count * 3:
+		problems.append("emission_rgb=%d (want %d)" % [res.emission_rgb.size(), count * 3])
 	if res.label.size() != count:
 		problems.append("label=%d (want %d)" % [res.label.size(), count])
 
@@ -112,6 +114,8 @@ func _initialize() -> void:
 	var rough_max := -INF
 	var trans_min := INF
 	var trans_max := -INF
+	var emission_min := INF
+	var emission_max := -INF
 	var normal_err_max := 0.0
 	var label_max := 0
 	var bad := 0
@@ -121,6 +125,7 @@ func _initialize() -> void:
 		var nrm := res.normal_xyz
 		var rgh := res.rough
 		var trn := res.trans
+		var emi := res.emission_rgb
 		var lbl := res.label
 		for i in count:
 			var a3 := i * 3
@@ -132,11 +137,17 @@ func _initialize() -> void:
 			var nz := nrm[a3 + 2]
 			var ro := rgh[i]
 			var tr := trn[i]
+			var er := emi[a3 + 0]
+			var eg := emi[a3 + 1]
+			var eb := emi[a3 + 2]
 			if not (is_finite(ar) and is_finite(ag) and is_finite(ab) \
 					and is_finite(nx) and is_finite(ny) and is_finite(nz) \
-					and is_finite(ro) and is_finite(tr)):
+					and is_finite(ro) and is_finite(tr) \
+					and is_finite(er) and is_finite(eg) and is_finite(eb)):
 				bad += 1
 				continue
+			emission_min = minf(emission_min, minf(er, minf(eg, eb)))
+			emission_max = maxf(emission_max, maxf(er, maxf(eg, eb)))
 			albedo_min = minf(albedo_min, minf(ar, minf(ag, ab)))
 			albedo_max = maxf(albedo_max, maxf(ar, maxf(ag, ab)))
 			rough_min = minf(rough_min, ro)
@@ -156,8 +167,8 @@ func _initialize() -> void:
 
 		print("[relight-smoke] albedo=[%.4f,%.4f]  rough=[%.4f,%.4f]  trans=[%.4f,%.4f]" % [
 			albedo_min, albedo_max, rough_min, rough_max, trans_min, trans_max])
-		print("[relight-smoke] normal_unit_err_max=%.9f  label_max=%d  nonfinite/bad_label=%d" % [
-			normal_err_max, label_max, bad])
+		print("[relight-smoke] emission=[%.4f,%.4f]  normal_unit_err_max=%.9f  label_max=%d  nonfinite/bad_label=%d" % [
+			emission_min, emission_max, normal_err_max, label_max, bad])
 
 		# albedo bound is GENEROUS [0,4]: pre-decompose placeholder albedo is baked
 		# SH-DC appearance (peaks ~1.82), not reflectance (schema.py FIELD_RANGES).
@@ -167,6 +178,13 @@ func _initialize() -> void:
 			problems.append("rough out of [0,1]")
 		if trans_min < 0.0 or trans_max > 1.0:
 			problems.append("trans out of [0,1]")
+		# emission is unlit additive radiance: lower-bounded 0, UPPER UNBOUNDED (can exceed
+		# 1). Only negatives / non-finites are violations (finiteness caught in `bad`).
+		if emission_min < 0.0:
+			problems.append("emission negative (min %.4f)" % emission_min)
+		# v1 assets carry no emission columns -> the loader MUST default them to 0.
+		if res.relight_schema_version == 1 and emission_max != 0.0:
+			problems.append("v1 asset emission not defaulted to 0 (max %.4f)" % emission_max)
 		if normal_err_max > 1e-3:
 			problems.append("normals not unit (err %.3e)" % normal_err_max)
 		if label_max > 4:

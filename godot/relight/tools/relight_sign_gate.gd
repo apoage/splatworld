@@ -166,9 +166,9 @@ func _build_synthetic():
 func _set_material_normal(normal: Vector3) -> void:
 	var centered: PackedVector3Array = _res.xyz
 	var attr := PackedFloat32Array()
-	attr.resize(N_SPLATS * 12)
+	attr.resize(N_SPLATS * 16)        # 4 x vec4 (schema v2: +emission)
 	for i in N_SPLATS:
-		var m := i * 12
+		var m := i * 16
 		attr[m + 0] = ALBEDO
 		attr[m + 1] = ALBEDO
 		attr[m + 2] = ALBEDO
@@ -181,6 +181,10 @@ func _set_material_normal(normal: Vector3) -> void:
 		attr[m + 9] = centered[i].y
 		attr[m + 10] = centered[i].z
 		attr[m + 11] = 0.0           # label
+		attr[m + 12] = 0.0           # emission.r
+		attr[m + 13] = 0.0           # emission.g
+		attr[m + 14] = 0.0           # emission.b
+		attr[m + 15] = 0.0           # pad
 	var bytes := attr.to_byte_array()
 	_res.attr_data_byte = bytes
 	RelightPass.set_materials(bytes, N_SPLATS)
