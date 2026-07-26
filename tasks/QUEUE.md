@@ -69,18 +69,24 @@ gated rows (noting why), and treats FILLER rows as parallel/anytime slices. Rows
 > `label→export→transmission` on the heroes + cactus with default thresholds → eyeball each
 > `metrics_label.json` histogram; then M3 demo/gif becomes meaningful (per-material glow, pot dark).
 
-> 🎯 **SCOPED RUN (2026-07-25): take ONLY `tasks/2026-07-25-schema-v2-emission.md`** — SCHEMA v2:
-> add per-Gaussian `emission_r/g/b` to `MATERIAL_FIELDS`, bump `SCHEMA_VERSION 1→2`, and wire the
-> exporter + Godot importer + `relight.glsl` (unlit additive `color += emission`) **in ONE commit**
-> (the contract invariant — version bump + both sides together; all PLY I/O in `core/ply_io.py`).
-> Back-compat reader (v1 → emission=0); default 0 ⇒ **byte-identical render today**. Keeps `trans`,
-> adds `emission`, both render-supported — format provisioning for a future labeling/assignment path.
-> NO dep, NO runtime NN, NO populating emission (that waits on labeling). Gates: ply_io round-trip
-> (v2 + v1-back-compat), additive byte-compat, render no-op at emission=0 + additive at nonzero,
-> suite 155 green. Scope = this task ONLY; stop for planner reconcile. **ARMED** (`state.json`
-> armed:true).
+> ✅ **SCOPED RUN DONE (2026-07-26): SCHEMA v2 emission channel SHIPPED v0.29.0**
+> (`tasks/2026-07-25-schema-v2-emission.md`). Added per-Gaussian `emission_r/g/b`, bumped
+> `SCHEMA_VERSION 1→2`, wired exporter + Godot importer (buffer 48→64 B, emission = 4th vec4) +
+> `relight.glsl` (unlit additive `color += emission`) **in ONE commit** (`8356650` + tag). Back-compat
+> reader (v1→emission=0); default 0 ⇒ byte-identical render. Suite **163**. Planner INDEPENDENTLY
+> verified GREEN: one-commit invariant held; pytest 163 in MAIN tree; additivity gate mutation-proved
+> RED; real-Godot `relight_smoke` on the **v1** mirror PASS with `emission=[0,0]` + pos-slot err 0.
+> Buffer layout + tracked MINOR (v2-header-missing-emission-columns hardening) folded into
+> `docs/decisions.md`. Factory **disarmed**. Nothing pushed (`allow_push:false`). **Planner remainder
+> (no rush):** re-export heroes to v2 (v1 mirrors keep loading via back-compat).
 
 Last groomed:
+**2026-07-26 (schema v2 shipped)** — SCHEMA v2 emission channel SHIPPED v0.29.0, planner verified
+GREEN (one-commit invariant held, pytest 163, additivity mutation-proved, real-Godot v1-back-compat
+smoke PASS). Format now provisions BOTH trans + emission for a future labeling/assignment path.
+Transmission/SSS estimation + emission population stay DEFERRED (survey addendum) pending that path.
+Label-v2 classifier PARKED (reframe). Next factory-eligible OPEN work is thin — remaining tracks
+(M3/emission payoff, transmission survey build) are owner-gated. Prior:
 **2026-07-24 (label shipped)** — `label` material-classifier stage SHIPPED v0.28.0, planner verified
 GREEN (pytest 155, gate 3 pot-must-not-glow mutation-proved RED, 2 panel-caught BLOCKERs confirmed
 fixed), factory disarmed. M3 is now UNBLOCKED. Next = owner payoff run (`label→export→transmission`
@@ -136,7 +142,7 @@ flight, not yet a task.
 
 | # | Task | Size | Note |
 |---|------|------|------|
-| **1** | **`tasks/2026-07-25-schema-v2-emission.md`** (SCHEMA v2 — add `emission` channel) | M | **Owner-authorized schema change (2026-07-25) — format provisioning.** Add `emission_r/g/b` to `MATERIAL_FIELDS`, bump `SCHEMA_VERSION 1→2`, update exporter + Godot importer + `relight.glsl` (unlit additive `color += emission`) IN ONE COMMIT (the contract invariant). Back-compat reader (v1 → emission=0); default 0 ⇒ byte-identical render today. Keeps `trans` + adds `emission`, both render-supported, so a future labeling/assignment path just populates values. No dep, no runtime NN. NOT armed — owner decides. |
+| ~~1~~ | ~~`tasks/2026-07-25-schema-v2-emission.md`~~ (SCHEMA v2 — add `emission` channel) | M | ✅ **SHIPPED v0.29.0 (2026-07-26, planner-verified GREEN).** emission_r/g/b + SCHEMA_VERSION 1→2 + exporter + Godot importer (48→64 B) + relight.glsl (unlit additive) in ONE commit (`8356650`). Back-compat (v1→emission=0), default-0 byte-identical render. pytest 163; additivity mutation-proved RED; real-Godot smoke on v1 mirror PASS emission=[0,0]. Buffer layout + MINOR in `docs/decisions.md`. |
 | ⏸ | ~~`tasks/2026-07-24-label-v2-segmodel.md`~~ (`label` v2 — open-vocab seg backend) | XL | ⏸ **PARKED 2026-07-25 — reframed.** The classifier→constant-trans chain is scaffolding around a v1 shortcut. `decompose` (GI-GS) ALREADY estimates opaque PBR (albedo/normal/rough); the ONLY gap a classifier addressed is **transmission/translucency**, which standard PBR/seg models don't output. Superseded by the transmission-estimation survey (`docs/decisions.md` 2026-07-25). Revisit only if per-Gaussian transmission needs a labeling assist. |
 | ~~1~~ | ~~`tasks/2026-07-24-label-material-classifier.md`~~ (`label` stage — material classifier, heuristic v1) | M | ✅ **SHIPPED v0.28.0 (2026-07-24, planner-verified GREEN).** `stages/label.py` height+color classifier + `STAGE_ORDER` slot + export preserves labels + `transmission 4=opaque` + `schema.LABELS 4:opaque` (no version bump). pytest 155; gate 3 (pot-must-not-glow) mutation-proved RED; 2 BLOCKERs caught+fixed by the panel (run.py with_decompose on label; relight_smoke label>4). Commits `1663891`+`12ae0e3`. **Next = owner payoff run** (`--stages label,export,transmission` on heroes+cactus → eyeball histograms → threshold-tune vs SAM v2). |
 | ~~1~~ | ~~`tasks/2026-07-23-vply-cleanup-roundtrip.md`~~ (.vply + cleanup round-trip) | M | ✅ **SHIPPED v0.27.0 (2026-07-23, planner-verified GREEN).** (A) `.vply` unify, (B) baseline-refresh helper, (C) `relight_to_vanilla.py`. pytest 149; guard intact. Commit `7b94a5d`. Owner GPU step DONE 2026-07-24: both cleaned heroes re-decomposed → relightable `asset.vply` + transmission `trans=0.5` (`9f7b5ec`). |

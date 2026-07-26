@@ -494,3 +494,28 @@ BOTH render-supported.
 current render or asset behavior; doing the version bump once (rather than per-future-channel) keeps
 the contract clean. The transmission/SSS *estimation* stays DEFERRED (survey addendum) — this only
 readies the *format*, not a way to populate it.
+
+**SHIPPED v0.29.0** (`8356650` + tag, 2026-07-26) — all in ONE commit per the invariant: `schema.py`
+(SCHEMA_VERSION 2, `SUPPORTED_READ_VERSIONS={1,2}`, emission after trans), `ply_io.py` (back-compat
+reader, purely-additive writer), `export.py` (emission metric gate), Godot importer, `relight.glsl`
+(`color += emission` after the sum). Suite **163**. Planner INDEPENDENTLY verified GREEN: one-commit
+invariant held; pytest 163 in the MAIN tree; additivity gate mutation-proved RED (reorder emission
+before trans → schema-plumbing test fails); real-Godot `relight_smoke` on the **v1** mirror
+`pxl_144634.vply` PASS with `emission=[0,0]` + pos-slot err 0 (64 B buffer packs correctly). Handoff
+`docs/2026-07-26-handoff-schema-v2-emission-v0.29.0.md`.
+
+**Godot material buffer layout (v2, 64 B / 4×vec4)** — the emission vec4 is APPENDED as the 4th
+slot so every prior offset is unchanged (`MATERIAL_BYTES 48→64`, `relight_ply_loader.gd` +
+`relight.glsl` Material struct kept in lock-step):
+- `vec4 albedo_rough` — rgb=albedo, w=rough (bytes 0..15)
+- `vec4 normal_trans` — xyz=object normal, w=trans (bytes 16..31)
+- `vec4 pos_label` — xyz=centered pos, w=label (bytes 32..47) — offset UNCHANGED from v1
+- `vec4 emission` — rgb=emissive radiance, w=pad (bytes 48..63) — NEW
+
+**Tracked MINOR (fail-closed hardening, non-blocking):** a file with a v2 header but the emission
+columns entirely absent silently loads emission=zeros rather than rejecting. No producer creates
+this today and 0 is safe; a future hardening slice could require emission columns when the header
+says version==2. Recorded, not scheduled.
+
+**Planner remainder:** re-export the heroes to v2 (emission=0) so built assets carry the v2 header —
+NO RUSH, the v1 mirrors keep loading via the back-compat reader (proven live above).
