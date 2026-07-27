@@ -537,3 +537,34 @@ specifics kept out of this public log):
   under moving lights but far more expensive. Our wrap-term (and the deferred SSS-distillation plan,
   see the 2026-07-25 transmission survey) is deliberately the cost-first side of that trade. This is
   a chosen limitation, stated plainly, not a gap to paper over.
+
+## 2026-07-27 — roadmap steer: finish M4, then asset-quality via a controlled Cycles→GS A/B harness
+
+**Owner steer (clarifies the earlier M4 framing — it was NEVER procedural-vs-tools; it was ASSET
+QUALITY: the real-capture reconstructions look bad).**
+
+**Sequence:** (1) finish M4 (carpet/meadow authoring) via the factory now; (2) THEN focus on asset
+cleanup + making assets look better.
+
+**M4 now — factory-doable slice.** Tasks 4b/5 (Godot Splat Studio scatter/cleanup) are WYSIWYG-visual
+= owner-attended, NOT unattended-factory. The one open M4 task that is BOTH factory-gateable AND
+matches the owner's authoring preference is **task 6 — Blender carpet-export addon** (armed:
+`tasks/2026-07-27-m4-blender-carpet-export.md`). Authoring preference (owner 2026-07-27): a
+**desktop and/or Blender** tool that **handles big splats** (browser tools like SuperSplat are "not
+bad" but not preferred). The addon honors this by scattering lightweight PROXIES and emitting the
+existing `instances.json` contract — Blender never loads the heavy `.vply` splat data.
+
+**Asset-quality track (THE "then", recorded now so it isn't re-derived) — controlled Cycles→GS A/B
+harness.** Owner idea: build a COMPLETE pipeline in a CONTROLLED environment to debug GS rendering,
+then transfer fixes to real captures:
+1. Author complex shapes in Blender; render them in **Cycles** = physically-correct GROUND TRUTH.
+2. Reconstruct Gaussian splats from those renders (our `ingest→train_base→decompose→export`).
+3. **A/B the GS render against the Cycles GT** — because GT is known/exact, discrepancies isolate
+   where OUR pipeline degrades (reconstruction, normals, relight shading, transmission).
+4. Patch the pipeline in the controlled env (falsifiable — GT exists), THEN apply the patches to
+   real-world captures.
+This is the principled generalization of the parked `synthetic-plant-gt` idea (`make_plant.py` was
+only a minimalistic validation stub — NOT the asset generator). It is also the right bed for the
+DEFERRED transmission/SSS fit (a synthetic two-sided leaf with KNOWN translucency), and for the
+reconstruction-quality bets (2DGS / MCMC / antialiasing in `train_base`) that actually make foliage
+look better. Not started; it is the post-M4 focus. Blender 5.2 + Cycles are available locally.
