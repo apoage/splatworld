@@ -81,6 +81,13 @@ gated rows (noting why), and treats FILLER rows as parallel/anytime slices. Rows
 > (no rush):** re-export heroes to v2 (v1 mirrors keep loading via back-compat).
 
 Last groomed:
+**2026-07-27 (doc-drift swept)** — v0.29.1 (`5e1b78e`+`a4cac51`): CLAUDE.md + godot/CLAUDE.md
+contract summaries reconciled to schema v2 (emission, `schema 1→2`, `4=opaque`, 48→64 B). Docs-only,
+judge-verified; planner re-verified GREEN (edited claims correct vs source; the `schema 1` refs left
+in `docs/decisions.md` are correct HISTORY, not drift). Factory-eligible queue now **effectively
+dry** — all high-value tracks owner-gated (M3 a/b eyeball → demo-gif; D10 multiline harness).
+FILLER left: cosmetic stale `*48` comment at `carpet_smoke.gd:13` (live code uses 64, harmless);
+quality-slice-7 shimmer baseline; pixel5 overnight one-shot. Prior:
 **2026-07-26 (schema v2 shipped)** — SCHEMA v2 emission channel SHIPPED v0.29.0, planner verified
 GREEN (one-commit invariant held, pytest 163, additivity mutation-proved, real-Godot v1-back-compat
 smoke PASS). Format now provisions BOTH trans + emission for a future labeling/assignment path.
