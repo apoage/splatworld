@@ -81,13 +81,16 @@ gated rows (noting why), and treats FILLER rows as parallel/anytime slices. Rows
 > (no rush):** re-export heroes to v2 (v1 mirrors keep loading via back-compat).
 
 Last groomed:
-**2026-07-27 (doc-drift swept)** — v0.29.1 (`5e1b78e`+`a4cac51`): CLAUDE.md + godot/CLAUDE.md
-contract summaries reconciled to schema v2 (emission, `schema 1→2`, `4=opaque`, 48→64 B). Docs-only,
-judge-verified; planner re-verified GREEN (edited claims correct vs source; the `schema 1` refs left
-in `docs/decisions.md` are correct HISTORY, not drift). Factory-eligible queue now **effectively
-dry** — all high-value tracks owner-gated (M3 a/b eyeball → demo-gif; D10 multiline harness).
-FILLER left: cosmetic stale `*48` comment at `carpet_smoke.gd:13` (live code uses 64, harmless);
-quality-slice-7 shimmer baseline; pixel5 overnight one-shot. Prior:
+**2026-07-27 (D10 out; refocus on splats)** — **D10 (dark-factory multiline) MOVED OUT to its own
+project** (owner, 2026-07-27) — no longer a splatworld wall; splatworld stays Gaussian-splat focused.
+Blender confirmed available (`/snap/bin/blender` 5.2.0 LTS, headless `--background --python`;
+`bpy`-as-module NOT importable in the conda env — use blender's own python), which UNBLOCKS the two
+remaining driveable splat tasks: **`tasks/2026-07-17-synthetic-plant-gt.md`** (synthetic known-GT
+substrate — the validation bed the deferred transmission/SSS + D7 normal work will need; precedent
+`precompute/synthetic/make_plant.py` exists) and **M4 task 6** (Blender secondary carpet producer).
+M4's primary path (Splat Studio 4b WYSIWYG scatter) stays owner-attended BY DESIGN (owner steer =
+authoring tools, not a procedural builder). Doc-drift sweep v0.29.1 verified GREEN (prior turn).
+FILLER: cosmetic stale `*48` comment at `carpet_smoke.gd:13`; quality-slice-7; pixel5 one-shot. Prior:
 **2026-07-26 (schema v2 shipped)** — SCHEMA v2 emission channel SHIPPED v0.29.0, planner verified
 GREEN (one-commit invariant held, pytest 163, additivity mutation-proved, real-Godot v1-back-compat
 smoke PASS). Format now provisions BOTH trans + emission for a future labeling/assignment path.
