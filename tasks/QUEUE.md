@@ -80,18 +80,29 @@ gated rows (noting why), and treats FILLER rows as parallel/anytime slices. Rows
 > `docs/decisions.md`. Factory **disarmed**. Nothing pushed (`allow_push:false`). **Planner remainder
 > (no rush):** re-export heroes to v2 (v1 mirrors keep loading via back-compat).
 
-> 🎯 **SCOPED RUN (2026-07-27): take ONLY `tasks/2026-07-27-m4-blender-carpet-export.md`** — M4
-> task 6, the Blender carpet-export addon (`blender/splat_carpet_export.py`). Scatters lightweight
-> proxies + emits the existing `instances.json` contract (`frame=blender_zup`); Blender NEVER loads
-> heavy `.vply` splats (the "handle big splats" rule). Headless-testable core + thin UI operator.
-> Gates: contract validity, frame round-trip (ONE Blender→Godot conversion, loader-side), no-heavy-
-> load, `carpet_smoke` PASS. Emit the EXISTING schema — no invention; GDGS/PLY-schema/relight.glsl
-> untouched; do NOT build the Godot Splat Studio (task 4) or geometry-nodes weight-paint polish
-> (owner-attended). One task, then stop for planner reconcile. **ARMED** (`state.json` armed:true).
-> POST-M4 track recorded: controlled Cycles→GS A/B asset-debugging harness (`docs/decisions.md`
-> 2026-07-27) — the "then make assets look better" phase; not started.
+> ✅ **SCOPED RUN DONE (2026-07-28): M4 task 6 Blender carpet-export SHIPPED v0.30.0 + v0.30.1**
+> (`tasks/2026-07-27-m4-blender-carpet-export.md`). `blender/splat_carpet_export.py` (bpy addon +
+> headless CLI) + stdlib-only `precompute/tools/carpet_export_core.py` + `precompute/core/ply_header.py`
+> (shared header parser) + the ONE `blender_zup→godot` conversion in `carpet_loader.gd`. Scatters
+> proxies, never loads heavy `.vply` (big-splats rule). Commits `5109f0e`+`d4ca10d`, tag v0.30.1,
+> handoff `docs/2026-07-27-handoff-m4-blender-carpet-export.md`. The owner's session ran 5
+> verification rounds — round 5 caught a real **fail-open** (`--out` aliasing the sidecar → phase-3
+> overwrote the carpet with the sidecar, rc0/PASS/no-carpet) + 2 gate bypasses + a docstring
+> overclaim; all fixed. Planner INDEPENDENTLY verified GREEN: pytest **262** in MAIN tree; conversion
+> confined to `carpet_loader.blender_to_godot_pos` (one site); **aliasing fail-open mutation-proved
+> RED** (guard disabled → aliasing test fails). Factory **disarmed**. Nothing pushed. **Two OPEN
+> follow-ups (owner calls):** (1) **D11** — our map vs Blender glTF differ 180° yaw (matters for
+> "carpet + mesh objects"); (2) **`tasks/2026-07-27-carpet-contract-hardening.md`** (13 items, headed
+> by a real cross-producer fail-open: Splat Studio silently destroys a `blender_zup` carpet) — next
+> run? POST-M4 track recorded: Cycles→GS A/B asset harness (`docs/decisions.md` 2026-07-27).
 
 Last groomed:
+**2026-07-28 (M4 task 6 shipped)** — Blender carpet-export SHIPPED v0.30.0+v0.30.1, planner verified
+GREEN (pytest 262; aliasing fail-open mutation-proved; one-site conversion). M4 producers now: Blender
+export (task 6) DONE + factory-gateable; Godot Splat Studio (task 4b/5) owner-attended (WYSIWYG).
+**Two owner calls OPEN:** D11 (glTF 180° yaw — decide before authoring a mixed Blender scene) +
+whether the carpet-contract-hardening task (Splat-Studio-destroys-blender_zup-carpet fail-open) is
+the next run. Post-M4 = Cycles→GS A/B asset harness (make assets look better). Prior:
 **2026-07-27 (D10 out; refocus on splats)** — **D10 (dark-factory multiline) MOVED OUT to its own
 project** (owner, 2026-07-27) — no longer a splatworld wall; splatworld stays Gaussian-splat focused.
 Blender confirmed available (`/snap/bin/blender` 5.2.0 LTS, headless `--background --python`;
@@ -165,7 +176,8 @@ flight, not yet a task.
 
 | # | Task | Size | Note |
 |---|------|------|------|
-| **1** | **`tasks/2026-07-27-m4-blender-carpet-export.md`** (M4 task 6 — Blender carpet-export addon) | M | **Owner-directed "finish M4" (2026-07-27) + Blender/big-splats authoring preference.** New `blender/splat_carpet_export.py` — scatters lightweight PROXIES (never loads heavy `.vply` splats) and emits the existing `instances.json` (D-INSTANCES-CONTRACT), `frame=blender_zup` (loader owns the one Blender→Godot conversion). Headless-testable core + a thin UI operator. Gates: contract validity, frame round-trip (one-conversion invariant), no-heavy-load, `carpet_smoke` PASS. Blender 5.2 confirmed. Scope = this ONLY; GDGS/schema/relight.glsl untouched. **ARMED.** |
+| **1?** | **`tasks/2026-07-27-carpet-contract-hardening.md`** (carpet cross-producer hardening) | M | **Candidate next run (owner call).** 13 items headed by a REAL reachable fail-open: **Splat Studio silently destroys a `blender_zup` carpet**. MAJOR item 10 = concurrent same-dir export mispairs sidecar↔carpet (single-process unaffected; blocking ONLY if `run.py --all-assets` parallel dispatch lands first). Factory-gateable. Could scope to just the reachable fail-opens. |
+| ~~—~~ | ~~`tasks/2026-07-27-m4-blender-carpet-export.md`~~ (M4 task 6 — Blender carpet-export) | M | ✅ **SHIPPED v0.30.0+v0.30.1 (2026-07-28, planner-verified GREEN).** `blender/splat_carpet_export.py` + `carpet_export_core.py` + `ply_header.py` + one loader conversion. 5 owner-session rounds caught+fixed a fail-open (out↔sidecar aliasing) + 2 bypasses. pytest 262; aliasing guard mutation-proved RED. `5109f0e`+`d4ca10d`. Opened D11 (glTF 180° yaw) + the hardening task above. |
 | ~~1~~ | ~~`tasks/2026-07-25-schema-v2-emission.md`~~ (SCHEMA v2 — add `emission` channel) | M | ✅ **SHIPPED v0.29.0 (2026-07-26, planner-verified GREEN).** emission_r/g/b + SCHEMA_VERSION 1→2 + exporter + Godot importer (48→64 B) + relight.glsl (unlit additive) in ONE commit (`8356650`). Back-compat (v1→emission=0), default-0 byte-identical render. pytest 163; additivity mutation-proved RED; real-Godot smoke on v1 mirror PASS emission=[0,0]. Buffer layout + MINOR in `docs/decisions.md`. |
 | ⏸ | ~~`tasks/2026-07-24-label-v2-segmodel.md`~~ (`label` v2 — open-vocab seg backend) | XL | ⏸ **PARKED 2026-07-25 — reframed.** The classifier→constant-trans chain is scaffolding around a v1 shortcut. `decompose` (GI-GS) ALREADY estimates opaque PBR (albedo/normal/rough); the ONLY gap a classifier addressed is **transmission/translucency**, which standard PBR/seg models don't output. Superseded by the transmission-estimation survey (`docs/decisions.md` 2026-07-25). Revisit only if per-Gaussian transmission needs a labeling assist. |
 | ~~1~~ | ~~`tasks/2026-07-24-label-material-classifier.md`~~ (`label` stage — material classifier, heuristic v1) | M | ✅ **SHIPPED v0.28.0 (2026-07-24, planner-verified GREEN).** `stages/label.py` height+color classifier + `STAGE_ORDER` slot + export preserves labels + `transmission 4=opaque` + `schema.LABELS 4:opaque` (no version bump). pytest 155; gate 3 (pot-must-not-glow) mutation-proved RED; 2 BLOCKERs caught+fixed by the panel (run.py with_decompose on label; relight_smoke label>4). Commits `1663891`+`12ae0e3`. **Next = owner payoff run** (`--stages label,export,transmission` on heroes+cactus → eyeball histograms → threshold-tune vs SAM v2). |
