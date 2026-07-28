@@ -568,3 +568,44 @@ only a minimalistic validation stub — NOT the asset generator). It is also the
 DEFERRED transmission/SSS fit (a synthetic two-sided leaf with KNOWN translucency), and for the
 reconstruction-quality bets (2DGS / MCMC / antialiasing in `train_base`) that actually make foliage
 look better. Not started; it is the post-M4 focus. Blender 5.2 + Cycles are available locally.
+
+## 2026-07-28 — Blender-interop architecture: extended data never round-trips Blender
+
+**The problem.** Our extended `.vply` carries per-splat attrs (albedo/normal/rough/trans/label/
+emission) beyond vanilla 3DGS. Blender's splat addons understand vanilla, NOT our schema. So any
+Blender workflow that touches splat *content* (not just layout) hits a compatibility wall: strip the
+extra attrs for Blender, then reintroduce them.
+
+**Decision (the invariant).** **The heavy extended per-splat data NEVER round-trips through Blender.
+Blender only ever produces lightweight INSTRUCTIONS; our single Python writer (`core/ply_io.py`)
+applies them to the master `.vply`.** This is the same pattern already shipped in M4 task 6 and
+planned for task 5 — make it the standing rule for all Blender interop.
+
+Three options were weighed (owner 2026-07-28); the decision is a synthesis that avoids the fragile
+parts of each:
+1. **Instance/proxy (layout).** SHIPPED (task 6): Blender scatters lightweight proxies → emits
+   `instances.json`; the `.vply` never enters Blender. Solves layout only — cannot edit/render
+   splat content.
+2. **Strip → reattach.** The strip half already exists (`precompute/tools/relight_to_vanilla.py`:
+   extended → vanilla 3DGS, albedo IS the SH-DC color, Blender-loadable). REJECTED as the general
+   path because the **reattach** needs stable per-splat identity, and Blender splat addons reorder/
+   reprocess points → fragile. Keep `relight_to_vanilla` for *viewing* a vanilla copy in Blender, not
+   for a content round-trip.
+3. **Teach Blender the format** (extended attrs as named point-cloud attributes + a Cycles shader
+   replicating the relight equation — the "one shader, host renderer does the rest" approach some
+   other Gaussian rendering systems take). Most powerful; real work. **DEFERRED** — only needed to
+   render *relit* splats in Cycles, which nothing on the critical path requires (the Cycles→GS A/B
+   harness renders the source MESH as GT, not our splats; our splats render in Godot).
+
+**Concrete patterns under the invariant:**
+- **Layout** = `instances.json` (task 6, done).
+- **Cleanup = SELECT-not-edit.** Blender loads a light point cloud (positions + a STABLE index),
+  owner selects splats to cull, Blender exports a `mask.json` (indices), Python applies the mask to
+  the extended `.vply` BY INDEX. Identity is preserved because Blender only read + selected, never
+  mutated — no reattach fragility, no need to teach Blender the full schema. Mirrors task 5's
+  Godot-side `select → cleanup.json → Python-write`. Anchors task 5 (and a future Blender cleanup
+  variant of it).
+- **Teach-Blender (Cycles relit render)** = stretch, not on the critical path.
+
+We deliberately keep relit rendering in Godot and use Blender only as an instruction-producer
+(layout + selection), not as a splat renderer.
