@@ -6,7 +6,8 @@ scripts; each writes a `metrics.json`. Runs in the `splat-relight` conda env (cu
 | Path | What |
 |---|---|
 | `core/schema.py` | THE schema contract (`splat_relight_schema`). Field list + version + labels. |
-| `core/ply_io.py` | **The only place that touches PLY bytes.** Extended + standard-3DGS read/write, and the single COLMAP→Godot conversion (`diag(1,-1,-1)`). |
+| `core/ply_io.py` | **The only place that touches PLY vertex BYTES.** Extended + standard-3DGS read/write, and the single COLMAP→Godot conversion (`diag(1,-1,-1)`). |
+| `core/ply_header.py` | The ONE PLY *header* parser, split out stdlib-only (no numpy) so Blender's bundled interpreter can share it — `ply_io` imports it as `_parse_header`. Header only; never the body. |
 | `core/colmap_io.py` | COLMAP TXT model reader (intrinsics, world→cam poses, SfM points). |
 | `stages/train_base.py` | Vanilla 3DGS via gsplat (`rasterization` + `DefaultStrategy`). |
 | `stages/export.py` | Standard-3DGS PLY → extended schema. **Coordinate conversion happens here, exactly once.** |

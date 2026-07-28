@@ -20,16 +20,13 @@ from . import schema
 # SH degree-0 helpers live in gaussmath (single home); re-exported here so the
 # long-standing `ply_io.sh0_to_rgb` / `ply_io.SH_C0` call sites keep working.
 from .gaussmath import SH_C0, sh0_to_rgb, rgb2sh, rotmat_to_quat  # noqa: F401
+# HEADER parsing lives in the stdlib-only `ply_header` so Blender's bundled interpreter
+# (no numpy) can share the SAME parser — see that module's docstring. This file still owns
+# every PLY *byte* read/write; only the header half is delegated, so there is exactly one
+# header implementation, not a mirrored copy.
+from .ply_header import PLY_TO_NP as _PLY_TO_NP, parse_header as _parse_header  # noqa: F401
 
 # --- PLY <-> numpy type maps --------------------------------------------------
-_PLY_TO_NP = {
-    "float": "<f4", "float32": "<f4", "f4": "<f4",
-    "double": "<f8", "float64": "<f8",
-    "uchar": "|u1", "uint8": "|u1", "u1": "|u1",
-    "int": "<i4", "int32": "<i4",
-    "uint": "<u4", "uint32": "<u4",
-    "short": "<i2", "ushort": "<u2",
-}
 _NP_KIND_TO_PLY = {"f4": "float", "u1": "uchar", "f8": "double", "i4": "int", "u4": "uint"}
 
 
@@ -143,43 +140,9 @@ class AssetGaussians:
 
 
 # --- header helpers -----------------------------------------------------------
-def _parse_header(f):
-    """Read PLY header from a binary file at position 0. Returns
-    (props:list[(name,np_type)], n_vertex:int, data_offset:int, comments:list[str]).
-    Comments are collected (decoded, sans the leading `comment` keyword) so callers
-    can validate provenance markers such as `splat_relight_schema N`."""
-    line = f.readline()
-    if line.strip() != b"ply":
-        raise ValueError("not a PLY file")
-    fmt = f.readline().strip()
-    if fmt != b"format binary_little_endian 1.0":
-        raise ValueError(f"unsupported PLY format: {fmt!r} (need binary_little_endian 1.0)")
-    props: list[tuple[str, str]] = []
-    comments: list[str] = []
-    n_vertex = 0
-    in_vertex = False
-    while True:
-        raw = f.readline()
-        if not raw:
-            raise ValueError("unexpected EOF in PLY header")
-        parts = raw.split()
-        kw = parts[0]
-        if kw == b"comment":
-            comments.append(b" ".join(parts[1:]).decode("ascii", "replace"))
-            continue
-        if kw == b"element":
-            in_vertex = (parts[1] == b"vertex")
-            if in_vertex:
-                n_vertex = int(parts[2])
-        elif kw == b"property" and in_vertex:
-            if parts[1] == b"list":
-                raise ValueError("list properties unsupported in vertex element")
-            ply_type = parts[1].decode()
-            name = parts[2].decode()
-            props.append((name, _PLY_TO_NP[ply_type]))
-        elif kw == b"end_header":
-            break
-    return props, n_vertex, f.tell(), comments
+# `_parse_header` / `_PLY_TO_NP` are imported from `ply_header` at the top of this file
+# (stdlib-only, so the Blender addon shares the identical parser). Kept under the original
+# private names so every existing call site here is unchanged.
 
 
 def _read_structured(path: str):

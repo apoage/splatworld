@@ -67,6 +67,13 @@ godot/gs_assets/*_env_sh.json
 # M4 perf-scratch carpets + clean_relight metrics (local, derived — not tracked)
 godot/gs_assets/*.instances.json
 godot/gs_assets/metrics_clean.json
+# blender/splat_carpet_export.py drops its export metrics beside the emitted carpet
+godot/gs_assets/metrics_carpet_export.json
+# ...and writes both artifacts through a same-directory temp file
+# (`.<basename>.tmp-<pid>`, carpet_export_core._atomic_write_json). Handled failures clean it
+# up, but a SIGKILL leaks one, and the patterns above cannot match `....json.tmp-99999` — so
+# a leaked temp made `git status` dirty in a repo whose lane hooks gate on that.
+godot/gs_assets/.*.tmp-*
 *.bak
 
 # synthetic GT renders (large; regenerate via precompute/synthetic/make_plant.py)

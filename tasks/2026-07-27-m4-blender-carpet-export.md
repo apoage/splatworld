@@ -1,3 +1,22 @@
+> **STATUS (2026-07-27): SHIPPED as v0.30.0.** `blender/splat_carpet_export.py` (bpy addon + headless
+> CLI) + stdlib-only `precompute/tools/carpet_export_core.py` + the ONE `frame:"blender_zup"`
+> conversion in `carpet_loader.gd` + new `precompute/core/ply_header.py` (single shared PLY header
+> parser). All four gates in this file are implemented and mutation-proven; suite 163→**260**; five
+> headless Godot gates + `smoke.sh` rc=0. Four verification rounds (see
+> `docs/2026-07-27-handoff-m4-blender-carpet-export.md`) — round 3's flow-verifier came back clean.
+> **Remainders, all named and seeded, none silent:** (1) geometry-nodes / particle / collection-instance
+> scatters are NOT exported (depsgraph instances, not objects — a GN scatter reads as n=1); the
+> docstring now says so and the export reports `scanned=/tagged=/hidden=` counts. Implementing
+> depsgraph instancing is the owner-attended follow-on this file excluded. (2) Hidden proxies ARE still
+> exported (documented, behaviour unchanged — owner intent not guessed). (3) The interactive panel was
+> exercised via `bpy.ops.splat.carpet_export` headless, not by mouse; no `DISPLAY=:0` visual render of a
+> Blender-authored carpet. (4) NEW WALL **D11** in `tasks/DECISIONS.md` — our map and Blender's glTF
+> exporter differ by a 180° yaw, which matters because M4 is "carpet + a few mesh objects".
+> (5) 13 hardening items seeded in `tasks/2026-07-27-carpet-contract-hardening.md`, headed by a real
+> cross-producer fail-open: Splat Studio silently destroys a `blender_zup` carpet. (6) Round 4 lacked
+> an independent verification lens (subagent budget) — the two-phase sidecar is the one thing worth a
+> fresh look.
+
 # M4 task 6 — Blender carpet-export addon (`splat_carpet_export.py`)
 
 **Size/risk:** M / medium (new `blender/` producer; headless-testable; NO heavy-splat load in

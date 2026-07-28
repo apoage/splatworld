@@ -117,11 +117,26 @@ Keep our code in `godot/relight/`; record every diff to the plugin in `docs/deci
   idle check per the trader invariant) is a TODO (code-hardening item 15, documented not built).
 - Python 3.10+, env pinned in `precompute/env.yml`. gsplat backend.
 
-## Coordinate systems (one conversion, one place)
-COLMAP: right-handed, x-right / y-down / z-forward. Godot: right-handed, Y-up, −Z forward.
-Convert **exactly once, in `export`**; document the matrix in `core/ply_io.py`.
-The Godot importer assumes Godot convention. If an asset renders flipped/rotated,
-the bug is in export — never patch it Godot-side.
+## Coordinate systems (one conversion per producer, each in exactly one place)
+Two producers feed the runtime, so there are exactly TWO conversion sites — each applied
+once, each documented at its site. Never add a third, and never pre-convert upstream.
+
+**1. Splat DATA — COLMAP → Godot (in `export`).** COLMAP: right-handed, x-right / y-down /
+z-forward. Godot: right-handed, Y-up, −Z forward. Convert **exactly once, in `export`**;
+matrix documented in `core/ply_io.py` (`colmap_to_godot`, `diag(1,-1,-1)`). The Godot
+importer assumes Godot convention. If an asset renders flipped/rotated, the bug is in
+export — never patch it Godot-side.
+
+**2. Carpet INSTANCE TRS — Blender → Godot (in `carpet_loader`).** Blender: right-handed,
+Z-up, −Y forward. A `carpet/<name>.instances.json` tagged `frame:"blender_zup"` carries raw
+Blender-frame TRS; `godot/relight/carpet_loader.gd` converts it **exactly once at load**
+(`M = [[-1,0,0],[0,0,1],[0,1,0]]`, det +1, yaw sign preserved — full derivation in that
+file's FRAME header block). `frame:"godot"` docs are taken verbatim, unconverted. The
+Blender producer (`blender/splat_carpet_export.py`) NEVER pre-converts — it has no option
+to. If a Blender-authored carpet lands mirrored or rotated, the bug is in the loader.
+
+These are independent: conversion 2 moves per-instance placement only and never touches
+the `.vply` splat bytes, which are already Godot-convention by conversion 1.
 
 ---
 

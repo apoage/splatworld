@@ -5,6 +5,84 @@ All notable changes. Versions are bumped by the dark-factory release ritual
 
 ## [Unreleased]
 
+## [0.30.0] — 2026-07-27
+- **M4 task 6 — Blender carpet-export addon (the SECONDARY carpet producer)**
+  (`tasks/2026-07-27-m4-blender-carpet-export.md`; M/medium). New `blender/splat_carpet_export.py`
+  scatters lightweight PROXIES in Blender and emits the EXISTING `instances.json` contract
+  (`schema "splat_carpet 1"`, `frame:"blender_zup"`) — **Blender never loads heavy `.vply` splat
+  data**, which is the whole "handles big splats" property. Two entry paths over one core: a
+  `--background --python` headless CLI (what the gates drive) and addon operators + sidebar panel
+  (what the owner clicks). The Godot Splat Studio (task 4) stays the WYSIWYG primary. No schema
+  bump; GDGS, `relight.glsl`, `splat_studio.gd`, `scatter_core.gd` untouched.
+- **`godot/relight/carpet_loader.gd`: the ONE Blender→Godot conversion.** `frame:"blender_zup"` was
+  previously rejected outright ("task 6"); it is now converted at load, exactly once, by
+  `M = [[-1,0,0],[0,0,1],[0,1,0]]` (`p_godot = (-x_b, z_b, y_b)`). Three constraints pin it: up→up
+  (`+Z_b→+Y_g`), forward→forward (`−Y_b→−Z_g`), and `det = +1` — a proper rotation, mandatory because
+  `relight.glsl` transforms normals with the rotation-only `mat3(model)`. Those force the third axis
+  `+X_b→−X_g`. **Yaw sign is preserved (+1) as a derived result**, not an assumption:
+  `M·R_z(t)·M⁻¹ = R_y(t)`, since conjugation by a proper rotation carries the axis and keeps the
+  angle. Full derivation in that file's FRAME header block. `frame:"godot"` is **behaviourally
+  identical to before** — proven by running the pre-change loader and the new one side by side over 9
+  carpets, comparing all 12 basis+origin components at 1e-12 including every rejection/rollback path.
+  The producer has no pre-convert option by design; a mirrored/rotated Blender carpet is a loader bug.
+- **`precompute/core/ply_header.py` (new) — the ONE PLY header parser.** Extracted stdlib-only so the
+  Blender lane and `ply_io` consume the SAME function (`ply_io._parse_header is
+  ply_header.parse_header`), rather than mirroring a second PLY parser into `blender/` (an
+  invariant-#2 breach, independently flagged by two reviewers). Behaviour-preserving: AST diff shows
+  the body character-identical, plus sha256 parity over 10 real PLY/vply files, byte-identical write
+  round-trips, and 13 adversarial headers all matching HEAD. `ply_io` still owns every PLY *vertex
+  byte*. NB: the split does **not** rest on Blender being unable to import `ply_io` — Blender 5.2
+  bundles numpy 2.3.4 and that import succeeds; the gain is one implementation plus a dependency-free,
+  cheap Blender import surface (an earlier docstring claimed otherwise and was corrected).
+- **Gates (all mutation-proven red→green).** Contract validity against the real `carpet_loader`;
+  frame round-trip using an **externally computed** expected position — necessary because M is an
+  involution, so unconverted and double-converted both land on the input; no-heavy-load proven
+  empirically (an **8 GiB sparse `.vply`** exports at the same ~1.8 s / ~310 MB RSS / ~140 FS-input
+  cost as a 4-vertex file ⇒ zero body bytes read); `carpet_smoke.gd` PASS.
+- **Four verification rounds, because each round found real defects in the previous round's fixes.**
+  Round 1 (correctness · regression · flow-verifier): the crux held, 4 MAJOR + 14 MINOR. Round 2
+  (fail-closed · regression): 7/8 fixes confirmed, 2 new MAJOR **in the fix pass**. Round 3
+  (fail-closed · flow-verifier): flow-verifier **clean — no BLOCKER, no MAJOR**; fail-closed found 2
+  MAJOR. Round 4: final fixes. The defects that mattered:
+  - the CLI **exited 0 on failure** (a `ValueError` escaped the caught tuple → traceback, exit 0, no
+    FAIL sentinel, and a **stale carpet left presented as fresh** while any exit-code-checking wrapper
+    recorded success — the project's own pytest gate does exactly that);
+  - the read-only-SOURCE guard **failed open**, writing into a dir named `datasets/` from a relative
+    `--out` (invariant #4); the first fix used `abspath` and still let a **symlink** through, so the
+    guard now matches on both the lexical and the resolved path;
+  - **write ordering was wrong in BOTH directions** — carpet-first stranded a stale `ok:true` sidecar,
+    and metrics-first produced the same defect with operands swapped (a green sidecar for a carpet that
+    never landed; reproduced by SIGKILL in the window and by an `RLIMIT_FSIZE` that admits the smaller
+    green sidecar but rejects the larger red one). Resolved with a **two-phase sidecar**
+    (`ok:false` → carpet → flip green last), so the only reachable inconsistency is a red sidecar over
+    a good carpet, and the stated invariant is now exactly what is achieved;
+  - **shear silently accepted**: `Matrix.decompose()` discards shear by construction, so a proxy under
+    a non-uniformly scaled parent decomposed to a plausible uniform scale and a yaw **1.25° wrong**;
+    only the raw 3×3 column dot products reveal it;
+  - the emitter **accepted `.vply` files the loader rejects** (any `schema N`, missing properties,
+    0-splat) — now validated against `schema.SUPPORTED_READ_VERSIONS` + `field_layout()`, mirroring the
+    loader without being stricter (all 11 real relightable assets, all v1, still export);
+  - **`--min-dist nan|-5` failed open** (`nan > 0.0` is False ⇒ the spacing grid was silently never
+    built: 30 instances at 0.27 m spacing, `ok:true`), plus a code comment that misdescribed what
+    catches what;
+  - **two gates that proved nothing**: the concurrency test stayed GREEN when the fixture-naming fix
+    was reverted (its regex missed a `%`-formatted path and the race is probabilistic) — replaced with
+    a structural assertion over every `user://` literal; and a tautological sidecar test that accepted
+    either outcome.
+- Also: `_atomic_write_json` now catches `Exception` (a `TypeError` used to escape, leak its temp, and
+  break `_try_write_metrics`'s documented "never raises"); the metrics sidecar records
+  `seed`/`min_dist`/`yaw_range`/`scale_range` so a silently-degraded scatter leaves evidence;
+  `allow_nan=False` on all JSON output (`--proxy-size nan` used to write literal `NaN`, which
+  `JSON.parse_string`/jq reject, while reporting PASS); `--out` must end in `.json` (a typo'd
+  `--out …/pxl_144634.vply` used to destroy a ~108 MB asset); a >10% scatter shortfall fails the
+  export; leaked temp files are gitignored; and test fixtures are per-process on both the Godot and
+  pytest sides (concurrent suite runs used to kill each other — reproduced at an 11 s offset).
+- **`CLAUDE.md` / `precompute/CLAUDE.md` reconciled in the same commit:** §Coordinate systems now
+  documents **two** conversion sites (COLMAP→Godot for splat data in `export`; Blender→Godot for
+  instance TRS in `carpet_loader`) instead of asserting one, and `ply_io` is described as owning PLY
+  *vertex bytes* with `ply_header` owning the header.
+- Suite **163 → 260** passed (0 skipped). Five headless Godot gates rc=0; `smoke.sh` rc=0.
+
 ## [0.29.1] — 2026-07-26
 - **Doc-drift sweep — CLAUDE.md contract summaries brought in line with schema v2 + `4=opaque`**
   (`tasks/recurring-quality-pass.md`, doc-drift lens; S/low — docs only, no code/test delta).

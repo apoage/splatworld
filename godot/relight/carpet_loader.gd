@@ -7,15 +7,65 @@ class_name CarpetLoader
 # object identity, and registers the concatenated per-variant materials with RelightPass.
 #
 # Contract (schema "splat_carpet 1"):
-#   {"schema":"splat_carpet 1", "frame":"godot",
+#   {"schema":"splat_carpet 1", "frame":"godot"|"blender_zup",
 #    "region":{...}(optional, unused at load),
 #    "variants":[{"id","path"}, ...],
 #    "instances":[{"variant","pos":[x,y,z],"yaw","scale","seed"}, ...]}
 # TRS-only: pos + single Y-yaw + SCALAR uniform scale (relight.glsl:187-191 transforms
 # the normal with rotation-only mat3(model), so shear / non-uniform scale is forbidden —
 # the contract structurally cannot express them). `seed` is reserved for M5 wind phase
-# and ignored here. Only frame=="godot" is handled in task 1; frame=="blender_zup"
-# conversion is task 6.
+# and ignored here.
+#
+# ─── FRAME: the ONE Blender(Z-up) → Godot(Y-up) conversion (task 6) ──────────────────
+# `frame` names the coordinate frame of every TRS in the doc. Two are accepted:
+#   "godot"       — already Godot convention (Y-up, −Z forward). NO conversion is applied;
+#                   this path is behaviour-identical to task 1 (Splat Studio, carpet_perf,
+#                   every hand-authored carpet).
+#   "blender_zup" — raw Blender world TRS (Z-up, −Y forward) as emitted by
+#                   blender/splat_carpet_export.py. Converted HERE, exactly once.
+#
+# This is the second (and last) coordinate conversion in the project, and like
+# ply_io.colmap_to_godot (COLMAP→Godot, applied once in `export`) it is *documented and
+# applied in exactly one place*. The Blender producer NEVER pre-converts — it has no
+# --frame option for that reason. If a Blender-authored carpet lands mirrored or rotated,
+# the bug is HERE, never patched producer-side.
+#
+# Derivation. Three constraints pin the change of basis M (Blender vector → Godot vector):
+#   (1) up      → up      : +Z_b → +Y_g
+#   (2) forward → forward : −Y_b → −Z_g, i.e. +Y_b → +Z_g
+#   (3) det(M) = +1 — a PROPER rotation, no reflection. Mandatory: relight.glsl:187-191
+#       transforms the normal with the rotation-only mat3(model), so a reflected basis
+#       would flip every shaded normal against its own geometry (and no quaternion
+#       represents a reflection).
+# (1)+(2) fix two columns; (3) then FORCES the third: +X_b → −X_g. (Taking +X_b → +X_g
+# yields det = −1, a reflection — rejected.)
+#
+#     M = | −1  0  0 |        p_godot = M · p_blender = (−x_b, z_b, y_b)
+#         |  0  0  1 |
+#         |  0  1  0 |
+#
+# det(M) = +1 and trace(M) = −1, so M is the 180° rotation about the axis (0,1,1)/√2;
+# M = Mᵀ = M⁻¹ (an involution).
+#
+# YAW converts too — and its sign is PRESERVED, which is a result, not an assumption. A
+# Blender yaw is a rotation about +Z_b; the Godot instance basis must be the same physical
+# rotation expressed in the Godot frame, i.e. M · R_z(t) · M⁻¹. Conjugating a rotation by a
+# PROPER rotation carries its axis and keeps its angle: R(n,t) ↦ R(M·n, t). Since
+# M(+Z_b) = +Y_g that is exactly Basis(Vector3.UP, t). Written out:
+#     M · R_z(t) · M = [[cos t, 0, sin t], [0, 1, 0], [−sin t, 0, cos t]] = R_y(t)
+# The sign survives because M does not flip the up axis (+Z_b → +Y_g, not −Y_g) and is not
+# a reflection; either would negate it. Asserted, not trusted: carpet_smoke.gd's
+# _test_frame_math rebuilds the conjugated rotation from an independent direction argument
+# and compares it to the yaw-derived basis, so "fixing" the sign turns the gate RED.
+#
+# For the record, the OTHER proper rotation carrying +Z_b → +Y_g is (x_b, z_b, −y_b) — the
+# common Blender/glTF map, which keeps +X and sends Blender forward −Y_b to +Z_g (Godot
+# BACKWARD). The two differ by diag(−1,1,−1), i.e. a 180° yaw — the same azimuth ambiguity
+# ply_io.py:69-74 records for GDGS. We match forward-to-forward per the contract's
+# "Blender world = Z-up, −Y forward".
+#
+# NOT converted: `region` (the loader never consumes it — authoring metadata, so it stays
+# in the doc's declared frame) and `scale` (a scalar is frame-invariant).
 #
 # The one fragile coupling (relight.glsl:170-171): the shader reads
 # `materials[si.y]` where si.y is the GLOBAL unique splat-data index built by
@@ -48,6 +98,7 @@ const RelightPass = preload("res://relight/relight_pass.gd")
 
 const SCHEMA := "splat_carpet 1"
 const FRAME_GODOT := "godot"
+const FRAME_BLENDER := "blender_zup"
 
 # Per-parent cache of the last resync's ordered resource IDs (instance_id() per
 # RelightGaussianResource). Lets resync_materials detect the "unique set + order
@@ -86,8 +137,12 @@ static func load_carpet(json_path: String, parent: Node) -> Dictionary:
 	if String(doc.get("schema", "")) != SCHEMA:
 		return _err("%s: schema '%s' != '%s'" % [json_path, doc.get("schema", ""), SCHEMA])
 	var frame := String(doc.get("frame", ""))
-	if frame != FRAME_GODOT:
-		return _err("%s: frame '%s' unsupported (task 1 handles '%s' only; blender_zup is task 6)" % [json_path, frame, FRAME_GODOT])
+	if frame != FRAME_GODOT and frame != FRAME_BLENDER:
+		return _err("%s: frame '%s' unsupported (need '%s' or '%s')" % [json_path, frame, FRAME_GODOT, FRAME_BLENDER])
+	# The ONE conversion switch (see the FRAME block in the file header). frame=="godot"
+	# leaves this false, so that path never touches a converted value — it is
+	# behaviour-identical to task 1.
+	var convert_frame := frame == FRAME_BLENDER
 
 	var variants = doc.get("variants", null)
 	if not (variants is Array) or (variants as Array).is_empty():
@@ -146,6 +201,14 @@ static func load_carpet(json_path: String, parent: Node) -> Dictionary:
 		if not is_finite(scale) or scale <= 0.0:
 			return _err("%s: instance (variant '%s') has non-positive/non-finite scale %s" % [json_path, vid, str(scale)])
 
+		# THE conversion, applied here and nowhere else (file header FRAME block). It runs
+		# AFTER validation because validation is frame-independent (M is an axis
+		# permutation with one sign flip: it preserves finiteness, and yaw/scale bounds are
+		# unchanged) and because the rejection messages should quote the doc's own numbers.
+		if convert_frame:
+			origin = blender_to_godot_pos(origin)
+			yaw = blender_yaw_to_godot(yaw)
+
 		# First-seen unique-resource registration MUST mirror the registry: append the
 		# resource the FIRST time an instance uses it, in spawn (= instance) order.
 		var rid: int = res.get_instance_id()
@@ -190,6 +253,24 @@ static func load_carpet(json_path: String, parent: Node) -> Dictionary:
 		"ordered_resources": ordered_resources,
 		"node_variant": node_variant,
 	}
+
+
+# ─── the ONE Blender(Z-up, −Y fwd) → Godot(Y-up, −Z fwd) conversion ─────────────────
+# Full derivation + the det(M)=+1 / yaw-sign argument is in the FRAME block of the file
+# header. Public (not underscore-private) so the headless gate can assert them directly.
+# Applied ONLY from load_carpet's validation pass, ONLY when frame=="blender_zup".
+
+# p_godot = M · p_blender with M = [[−1,0,0],[0,0,1],[0,1,0]] (det +1, 180° about (0,1,1)).
+static func blender_to_godot_pos(p: Vector3) -> Vector3:
+	return Vector3(-p.x, p.z, p.y)
+
+
+# A Blender yaw (about +Z_b) IS the Godot yaw (about +Y_g): conjugation by the proper
+# rotation M carries the axis (+Z_b → +Y_g) and preserves the angle, so the sign is +1.
+# This identity function is the conversion — kept named and called (rather than dropped)
+# so the site is explicit, greppable, and mutation-testable.
+static func blender_yaw_to_godot(yaw: float) -> float:
+	return yaw
 
 
 # Returns `v` as a float iff it is a JSON NUMBER (int/float); null otherwise. Rejects

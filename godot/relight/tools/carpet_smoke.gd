@@ -31,6 +31,27 @@ extends SceneTree
 #   (d) set_materials_multi([res, null]) returns false and mutates nothing; a valid
 #       single-element array is byte-identical to set_materials (regression).
 #
+# FRAME assertions (task 6 — the ONE blender_zup→godot conversion; see the FRAME block
+# in carpet_loader.gd for the derivation):
+#   (e) frame math: the conversion helpers match a HARDCODED mapping table (+X_b→−X_g,
+#       +Z_b→+Y_g, −Y_b→−Z_g), det(M)==+1 (a proper rotation — relight.glsl's rotation-only
+#       mat3(model) normal transform requires it), and the yaw sign is checked against an
+#       INDEPENDENT direction argument (rotate a known local direction in the Blender
+#       frame, convert it, compare with the Godot yaw basis applied to the converted local
+#       direction) so flipping the yaw sign turns this RED.
+#   (f) a frame=="blender_zup" carpet lands at hardcoded expected GODOT positions/bases
+#       (literals, not recomputed via the helper under test).
+#   (g) REGRESSION: the same numbers with frame=="godot" are loaded UNCONVERTED
+#       (positions verbatim, yaw basis unchanged) — an unconditional conversion goes RED.
+#   (h) an unknown frame string is still rejected loudly and atomically.
+#   (i) OPTIONAL, env-driven: `CARPET_SMOKE_EMITTED_JSON` points at a carpet emitted by
+#       blender/splat_carpet_export.py -> it must load, be tagged blender_zup, and land
+#       where the conversion says. `CARPET_SMOKE_EXPECT_GODOT_POS="x,y,z"` (optional) is
+#       an EXTERNALLY computed expected world position for instance 0 — this is the
+#       double-conversion catcher: if the producer pre-converted, the loader's second
+#       conversion moves the instance away from that independent ground truth. Both are
+#       set by precompute/tests/test_blender_carpet_export.py; unset -> printed SKIP.
+#
 #   ~/godot/godot --path godot --headless --script res://relight/tools/carpet_smoke.gd
 
 const CarpetLoader = preload("res://relight/carpet_loader.gd")
@@ -40,8 +61,18 @@ const GaussianSceneRegistry = preload("res://addons/gdgs/runtime/render/gaussian
 
 const HERO_A := "res://gs_assets/pxl_144634.vply"
 const HERO_B := "res://gs_assets/pxl_131945.vply"
-const TINY_A := "user://carpet_smoke_tiny_a.vply"
-const TINY_B := "user://carpet_smoke_tiny_b.vply"
+
+# ---- per-RUN scratch fixtures (concurrency) ---------------------------------
+# `user://` is ONE directory shared by every Godot process on the machine, and this gate is
+# launched two ways (by hand and by precompute/tests/test_blender_carpet_export.py). With
+# fixed fixture names, two concurrent runs overwrite each other's fixtures/JSON mid-parse —
+# reproduced as a RED run with "Parse JSON failed" / "not a JSON object". Suffixing every
+# scratch path with the PID makes collision structurally impossible; `_scratch` records them
+# so the run cleans up after itself instead of accumulating files.
+var _pid: int = OS.get_process_id()
+var _scratch: Array[String] = []
+var TINY_A: String = "user://carpet_smoke_%d_tiny_a.vply" % _pid
+var TINY_B: String = "user://carpet_smoke_%d_tiny_b.vply" % _pid
 const BYTES_PER_SPLAT := 240
 const MATERIAL_BYTES := 64            # 4 x vec4 (schema v2: albedo_rough, normal_trans, pos_label, emission)
 
@@ -51,6 +82,16 @@ const INST_YAW := [0.3, 1.1, -0.7]
 const INST_SCALE := [1.2, 0.8, 1.5]
 const TINY_NA := 5
 const TINY_NB := 4
+
+# ---- frame-gate fixtures (task 6) -------------------------------------------
+# Blender-frame TRS authored into a frame=="blender_zup" carpet, and the GODOT-frame
+# positions it MUST land at. The expectations are LITERALS derived by hand from
+# M = [[−1,0,0],[0,0,1],[0,1,0]] (p_godot = (−x_b, z_b, y_b)) — deliberately NOT recomputed
+# with CarpetLoader.blender_to_godot_pos, so this table is an independent check of it.
+const BZ_POS := [Vector3(1.0, 2.0, 3.0), Vector3(-4.0, 0.5, 0.0), Vector3(0.0, -2.0, 1.5)]
+const BZ_POS_GODOT := [Vector3(-1.0, 3.0, 2.0), Vector3(4.0, 0.0, 0.5), Vector3(0.0, 1.5, -2.0)]
+const BZ_YAW := [0.7, -1.9, 0.4]        # all sin(yaw) != 0 so a flipped sign is detectable
+const BZ_SCALE := [1.0, 0.8, 1.25]
 
 
 func _initialize() -> void:
@@ -70,7 +111,14 @@ func _initialize() -> void:
 	_test_bad_yaw_scale_types(problems)
 	_test_null_material(problems)
 
-	# 3) real-scale hero happy-path (skipped cleanly if gitignored assets absent)
+	# 3) frame gates (task 6): the ONE blender_zup→godot conversion + the godot regression
+	_test_frame_math(problems)
+	_test_blender_frame_load(problems)
+	_test_frame_godot_unchanged(problems)
+	_test_unknown_frame(problems)
+	_test_emitted_carpet(problems)
+
+	# 4) real-scale hero happy-path (skipped cleanly if gitignored assets absent)
 	if FileAccess.file_exists(HERO_A) and FileAccess.file_exists(HERO_B):
 		print("[carpet-smoke] hero assets present -> running real-scale coupling")
 		_run_coupling(problems, "hero", HERO_A, HERO_B)
@@ -100,7 +148,7 @@ func _run_coupling(problems: Array[String], tag: String, path_a: String, path_b:
 			{"variant": "a", "pos": [-2.0, 0.0, 1.0], "yaw": INST_YAW[2], "scale": INST_SCALE[2], "seed": 3},
 		],
 	}
-	var json_path := "user://carpet_smoke_%s.json" % tag
+	var json_path := _scratch_json("%s.json" % tag)
 	if not _write_json(json_path, JSON.stringify(doc)):
 		problems.append("[%s] cannot write %s" % [tag, json_path])
 		return
@@ -225,7 +273,7 @@ func _test_atomic_partial(problems: Array[String]) -> void:
 			{"variant": "a", "pos": [2.0, 0.0, 0.0], "yaw": 0.0, "scale": 1.0},
 		],
 	}
-	var json_path := "user://carpet_smoke_atomic.json"
+	var json_path := _scratch_json("atomic.json")
 	if not _write_json(json_path, JSON.stringify(doc)):
 		problems.append("[atomic] cannot write json")
 		return
@@ -253,7 +301,7 @@ func _test_bad_pos(problems: Array[String]) -> void:
 		"variants": [{"id": "a", "path": TINY_A}],
 		"instances": [{"variant": "a", "pos": ["foo", "bar", "baz"], "yaw": 0.0, "scale": 1.0}],
 	}
-	var json_path := "user://carpet_smoke_badpos.json"
+	var json_path := _scratch_json("badpos.json")
 	if not _write_json(json_path, JSON.stringify(doc)):
 		problems.append("[badpos] cannot write json")
 		return
@@ -273,7 +321,7 @@ func _test_bad_pos(problems: Array[String]) -> void:
 func _test_bad_yaw(problems: Array[String]) -> void:
 	# Hand-written JSON so yaw parses to inf (JSON.stringify can't emit inf).
 	var raw := '{"schema":"splat_carpet 1","frame":"godot","variants":[{"id":"a","path":"%s"}],"instances":[{"variant":"a","pos":[0,0,0],"yaw":1e999,"scale":1.0}]}' % TINY_A
-	var json_path := "user://carpet_smoke_badyaw.json"
+	var json_path := _scratch_json("badyaw.json")
 	if not _write_json(json_path, raw):
 		problems.append("[badyaw] cannot write json")
 		return
@@ -316,7 +364,7 @@ func _test_bad_yaw_scale_types(problems: Array[String]) -> void:
 				{"variant": "a", "pos": [2.0, 0.0, 0.0], "yaw": 0.0, "scale": 1.0},
 			],
 		}
-		var json_path := "user://carpet_smoke_type_%s.json" % label
+		var json_path := _scratch_json("type_%s.json" % label)
 		if not _write_json(json_path, JSON.stringify(doc)):
 			problems.append("[%s] cannot write json" % label)
 			continue
@@ -371,7 +419,249 @@ func _test_null_material(problems: Array[String]) -> void:
 	RelightPass.clear_materials()
 
 
+# ---- frame gates (task 6) ---------------------------------------------------
+# Expected GODOT-frame world direction of a proxy's local +X_b axis under Blender yaw `t`
+# and uniform scale `s`, derived WITHOUT the loader's helpers:
+#   local +X_b --R_z(t)--> Blender world (cos t, sin t, 0) --M--> (−cos t, 0, sin t)
+# The Godot local axis corresponding to +X_b is M(+X_b) = (−1,0,0), so the instance basis
+# applied to (−1,0,0) must be s·(−cos t, 0, sin t). Flipping the yaw sign negates the Z
+# component -> mismatch (that is what makes the yaw check non-vacuous).
+func _expect_dir_x(t: float, s: float) -> Vector3:
+	return Vector3(-cos(t), 0.0, sin(t)) * s
+
+
+# Same for local +Y_b: Blender world (−sin t, cos t, 0) --M--> (sin t, 0, cos t); the Godot
+# local axis corresponding to +Y_b is M(+Y_b) = (0,0,1).
+func _expect_dir_y(t: float, s: float) -> Vector3:
+	return Vector3(sin(t), 0.0, cos(t)) * s
+
+
+# (e) the conversion itself: hardcoded axis table, det(M)==+1, independent yaw argument.
+func _test_frame_math(problems: Array[String]) -> void:
+	var cases := [
+		[Vector3(1.0, 0.0, 0.0), Vector3(-1.0, 0.0, 0.0)],   # +X_b → −X_g (forced by det=+1)
+		[Vector3(0.0, 1.0, 0.0), Vector3(0.0, 0.0, 1.0)],    # +Y_b → +Z_g (so −Y_b fwd → −Z_g fwd)
+		[Vector3(0.0, 0.0, 1.0), Vector3(0.0, 1.0, 0.0)],    # +Z_b up → +Y_g up
+		[Vector3(1.0, 2.0, 3.0), Vector3(-1.0, 3.0, 2.0)],
+	]
+	for c in cases:
+		var src: Vector3 = c[0]
+		var want: Vector3 = c[1]
+		var got: Vector3 = CarpetLoader.blender_to_godot_pos(src)
+		if not got.is_equal_approx(want):
+			problems.append("[frame] blender_to_godot_pos%s = %s (want %s)" % [str(src), str(got), str(want)])
+
+	# A REFLECTION here would break relight.glsl's rotation-only mat3(model) normal
+	# transform, so the conversion must be a proper rotation.
+	var m := Basis(CarpetLoader.blender_to_godot_pos(Vector3(1.0, 0.0, 0.0)),
+			CarpetLoader.blender_to_godot_pos(Vector3(0.0, 1.0, 0.0)),
+			CarpetLoader.blender_to_godot_pos(Vector3(0.0, 0.0, 1.0)))
+	var det := m.determinant()
+	if absf(det - 1.0) > 1e-5:
+		problems.append("[frame] det(M)=%f != +1 (conversion is not a proper rotation)" % det)
+
+	for tv in [0.7, -1.9, 2.5]:
+		var t := float(tv)
+		var b := Basis(Vector3.UP, CarpetLoader.blender_yaw_to_godot(t))
+		var gx: Vector3 = b * Vector3(-1.0, 0.0, 0.0)
+		var gy: Vector3 = b * Vector3(0.0, 0.0, 1.0)
+		if not gx.is_equal_approx(_expect_dir_x(t, 1.0)):
+			problems.append("[frame] yaw %.3f: local +X_b → %s (want %s) — yaw sign/axis wrong" % [
+				t, str(gx), str(_expect_dir_x(t, 1.0))])
+		if not gy.is_equal_approx(_expect_dir_y(t, 1.0)):
+			problems.append("[frame] yaw %.3f: local +Y_b → %s (want %s) — yaw sign/axis wrong" % [
+				t, str(gy), str(_expect_dir_y(t, 1.0))])
+	print("[carpet-smoke][frame] axis table + det(M)=%.3f + yaw direction argument checked" % det)
+
+
+# (f) a frame=="blender_zup" carpet must land at the hardcoded expected GODOT transforms.
+func _test_blender_frame_load(problems: Array[String]) -> void:
+	var result := _load_frame_doc("blender_zup", _scratch_json("blender.json"), problems)
+	if result.is_empty():
+		return
+	var nodes: Array = result["nodes"]
+	if (result["ordered_resources"] as Array).size() != 2:
+		problems.append("[blender_zup] ordered_resources=%d (want 2)" % (result["ordered_resources"] as Array).size())
+	for i in nodes.size():
+		var n := nodes[i] as Node3D
+		var want_pos: Vector3 = BZ_POS_GODOT[i]
+		if not n.transform.origin.is_equal_approx(want_pos):
+			problems.append("[blender_zup] node %d origin %s != expected %s (conversion wrong)" % [
+				i, str(n.transform.origin), str(want_pos)])
+		var t := float(BZ_YAW[i])
+		var s := float(BZ_SCALE[i])
+		var gx: Vector3 = n.transform.basis * Vector3(-1.0, 0.0, 0.0)
+		var gy: Vector3 = n.transform.basis * Vector3(0.0, 0.0, 1.0)
+		if not gx.is_equal_approx(_expect_dir_x(t, s)):
+			problems.append("[blender_zup] node %d local +X_b → %s (want %s)" % [i, str(gx), str(_expect_dir_x(t, s))])
+		if not gy.is_equal_approx(_expect_dir_y(t, s)):
+			problems.append("[blender_zup] node %d local +Y_b → %s (want %s)" % [i, str(gy), str(_expect_dir_y(t, s))])
+	print("[carpet-smoke][blender_zup] %d instances converted to expected Godot TRS OK" % nodes.size())
+	(result["parent"] as Node).free()
+
+
+# (g) REGRESSION: the SAME numbers tagged frame=="godot" must load UNCONVERTED. An
+# unconditional conversion (or one keyed on the wrong branch) turns this RED.
+func _test_frame_godot_unchanged(problems: Array[String]) -> void:
+	var result := _load_frame_doc("godot", _scratch_json("frame_godot.json"), problems)
+	if result.is_empty():
+		return
+	var nodes: Array = result["nodes"]
+	for i in nodes.size():
+		var n := nodes[i] as Node3D
+		var want_pos: Vector3 = BZ_POS[i]
+		if not n.transform.origin.is_equal_approx(want_pos):
+			problems.append("[frame-godot] node %d origin %s != verbatim doc pos %s (a conversion leaked into frame=godot)" % [
+				i, str(n.transform.origin), str(want_pos)])
+		var t := float(BZ_YAW[i])
+		var s := float(BZ_SCALE[i])
+		# frame=godot: yaw is a Godot Y-yaw already, so local +X_g → s·(cos t, 0, −sin t).
+		var want_x := Vector3(cos(t), 0.0, -sin(t)) * s
+		var gx: Vector3 = n.transform.basis * Vector3(1.0, 0.0, 0.0)
+		if not gx.is_equal_approx(want_x):
+			problems.append("[frame-godot] node %d local +X → %s (want %s)" % [i, str(gx), str(want_x)])
+	print("[carpet-smoke][frame-godot] same TRS with frame=godot loaded UNCONVERTED OK")
+	(result["parent"] as Node).free()
+
+
+# (h) an unknown frame string must still be rejected loudly + atomically.
+func _test_unknown_frame(problems: Array[String]) -> void:
+	var doc := {
+		"schema": "splat_carpet 1",
+		"frame": "blender_yup",             # plausible-looking, still unknown
+		"variants": [{"id": "a", "path": TINY_A}],
+		"instances": [{"variant": "a", "pos": [0.0, 0.0, 0.0], "yaw": 0.0, "scale": 1.0}],
+	}
+	var json_path := _scratch_json("badframe.json")
+	if not _write_json(json_path, JSON.stringify(doc)):
+		problems.append("[badframe] cannot write json")
+		return
+	var before_count := RelightPass._material_count
+	var parent := Node3D.new()
+	root.add_child(parent)
+	var result := CarpetLoader.load_carpet(json_path, parent)
+	if result.get("ok", true):
+		problems.append("[badframe] unknown frame accepted (must be rejected)")
+	elif parent.get_child_count() != 0 or RelightPass._material_count != before_count:
+		problems.append("[badframe] state mutated on a rejected unknown frame")
+	else:
+		print("[carpet-smoke][badframe] unknown frame rejected cleanly OK")
+	parent.free()
+
+
+# Builds the BZ_* fixture carpet under `frame` and loads it. Returns the load result plus
+# the parent (caller frees) or {} if the load/write failed (problem already appended).
+func _load_frame_doc(frame: String, json_path: String, problems: Array[String]) -> Dictionary:
+	var insts: Array = []
+	var vids := ["a", "b", "a"]
+	for i in BZ_POS.size():
+		var p: Vector3 = BZ_POS[i]
+		insts.append({"variant": vids[i], "pos": [p.x, p.y, p.z],
+				"yaw": BZ_YAW[i], "scale": BZ_SCALE[i], "seed": i})
+	var doc := {
+		"schema": "splat_carpet 1",
+		"frame": frame,
+		"region": {"min": [-4, -4], "max": [4, 4], "ground_y": 0.0},
+		"variants": [{"id": "a", "path": TINY_A}, {"id": "b", "path": TINY_B}],
+		"instances": insts,
+	}
+	if not _write_json(json_path, JSON.stringify(doc)):
+		problems.append("[%s] cannot write %s" % [frame, json_path])
+		return {}
+	var parent := Node3D.new()
+	root.add_child(parent)
+	var result := CarpetLoader.load_carpet(json_path, parent)
+	if not result.get("ok", false):
+		problems.append("[%s] load_carpet failed: %s" % [frame, result.get("error", "?")])
+		parent.free()
+		return {}
+	var nodes: Array = result["nodes"]
+	if nodes.size() != BZ_POS.size():
+		problems.append("[%s] %d nodes (want %d)" % [frame, nodes.size(), BZ_POS.size()])
+		parent.free()
+		return {}
+	result["parent"] = parent
+	return result
+
+
+# (i) OPTIONAL: a carpet emitted by blender/splat_carpet_export.py must load and land where
+# the conversion says. CARPET_SMOKE_EXPECT_GODOT_POS carries an EXTERNALLY computed world
+# position for instance 0 — the double-conversion catcher (a producer that pre-converted
+# would be converted a second time here and miss it).
+func _test_emitted_carpet(problems: Array[String]) -> void:
+	var path := OS.get_environment("CARPET_SMOKE_EMITTED_JSON")
+	if path.is_empty():
+		print("[carpet-smoke][emitted] CARPET_SMOKE_EMITTED_JSON unset -> emitted-carpet check SKIPPED")
+		return
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		problems.append("[emitted] cannot open %s" % path)
+		return
+	var parsed = JSON.parse_string(f.get_as_text())
+	f.close()
+	if not (parsed is Dictionary):
+		problems.append("[emitted] %s is not a JSON object" % path)
+		return
+	var doc: Dictionary = parsed
+	if String(doc.get("schema", "")) != "splat_carpet 1":
+		problems.append("[emitted] schema '%s' != 'splat_carpet 1'" % doc.get("schema", ""))
+	if String(doc.get("frame", "")) != CarpetLoader.FRAME_BLENDER:
+		problems.append("[emitted] frame '%s' != '%s' (the Blender producer must emit the Blender frame)" % [
+			doc.get("frame", ""), CarpetLoader.FRAME_BLENDER])
+	var insts: Array = doc.get("instances", [])
+
+	var parent := Node3D.new()
+	root.add_child(parent)
+	var result := CarpetLoader.load_carpet(path, parent)
+	if not result.get("ok", false):
+		problems.append("[emitted] load_carpet failed: %s" % result.get("error", "?"))
+		parent.free()
+		return
+	var nodes: Array = result["nodes"]
+	if nodes.size() != insts.size():
+		problems.append("[emitted] %d nodes != %d instances" % [nodes.size(), insts.size()])
+	for i in mini(nodes.size(), insts.size()):
+		var inst: Dictionary = insts[i]
+		var p: Array = inst["pos"]
+		# Literal conversion (−x_b, z_b, y_b) — see carpet_loader's FRAME block.
+		var want := Vector3(-float(p[0]), float(p[2]), float(p[1]))
+		var got: Vector3 = (nodes[i] as Node3D).transform.origin
+		if not got.is_equal_approx(want):
+			problems.append("[emitted] node %d origin %s != converted doc pos %s" % [i, str(got), str(want)])
+		var t := float(inst.get("yaw", 0.0))
+		var s := float(inst.get("scale", 1.0))
+		var gx: Vector3 = (nodes[i] as Node3D).transform.basis * Vector3(-1.0, 0.0, 0.0)
+		if not gx.is_equal_approx(_expect_dir_x(t, s)):
+			problems.append("[emitted] node %d local +X_b → %s (want %s)" % [i, str(gx), str(_expect_dir_x(t, s))])
+
+	var expect := OS.get_environment("CARPET_SMOKE_EXPECT_GODOT_POS")
+	if not expect.is_empty():
+		var bits := expect.split(",")
+		if bits.size() != 3:
+			problems.append("[emitted] CARPET_SMOKE_EXPECT_GODOT_POS='%s' is not 'x,y,z'" % expect)
+		elif nodes.is_empty():
+			problems.append("[emitted] expected-position check requested but the carpet is empty")
+		else:
+			var want0 := Vector3(float(bits[0]), float(bits[1]), float(bits[2]))
+			var got0: Vector3 = (nodes[0] as Node3D).transform.origin
+			if (got0 - want0).length() > 1e-3:
+				problems.append("[emitted] instance 0 landed at %s, external ground truth says %s (DOUBLE CONVERSION or wrong frame tag)" % [
+					str(got0), str(want0)])
+			else:
+				print("[carpet-smoke][emitted] instance 0 at %s matches external ground truth (one conversion, not two) OK" % str(got0))
+	print("[carpet-smoke][emitted] %s: %d instances loaded + converted OK" % [path, nodes.size()])
+	parent.free()
+
+
 # ---- helpers ----------------------------------------------------------------
+
+# A per-RUN `user://` scratch path (see the _pid block at the top). Recorded for cleanup.
+func _scratch_json(name: String) -> String:
+	var p := "user://carpet_smoke_%d_%s" % [_pid, name]
+	if not _scratch.has(p):
+		_scratch.append(p)
+	return p
+
 
 func _write_json(path: String, text: String) -> bool:
 	var wf := FileAccess.open(path, FileAccess.WRITE)
@@ -430,5 +720,12 @@ func _write_tiny_relightply(path: String, n: int, albedo_base: float) -> void:
 
 
 func _finish(ok: bool) -> void:
+	# Remove this run's PID-suffixed scratch files (they are per-run now, so leaving them
+	# would accumulate one set per invocation). Failures are ignored — cleanup must never
+	# change the verdict.
+	for p in _scratch:
+		DirAccess.remove_absolute(p)
+	DirAccess.remove_absolute(TINY_A)
+	DirAccess.remove_absolute(TINY_B)
 	print("CARPET_SMOKE_RESULT %s" % ("PASS" if ok else "FAIL"))
 	quit(0 if ok else 1)
