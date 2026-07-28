@@ -69,8 +69,9 @@ import os
 from typing import Any, Callable, NamedTuple, Sequence
 
 # The ONE PLY header parser + the PLY->numpy type map, and the schema contract itself.
-# BOTH are import-free/stdlib-only precisely so Blender's numpy-less bundled interpreter
-# can load them (see this module's docstring): there is no second header parser and no
+# BOTH are import-free/stdlib-only so the Blender lane's import surface carries no
+# third-party dependency (see this module's docstring — NOT because Blender lacks numpy; it
+# bundles 2.3.4 and imports ply_io fine): there is no second header parser and no
 # local copy of the provenance marker / field layout anywhere in the Blender lane.
 from precompute.core import ply_header as _ply_header
 from precompute.core import schema as _schema
@@ -738,6 +739,28 @@ def doc_target(path: str) -> str:
     parent = os.path.dirname(path)
     if parent and not os.path.isdir(parent):
         raise ExportError(f"output directory does not exist: {parent}")
+    # The carpet and its sidecar MUST be different files. If they alias, phase 3 (the
+    # green flip) writes the sidecar OVER the carpet it is supposed to certify, and the
+    # export exits 0 / PASS having shipped an `ok:true` sidecar and NO carpet — destroying
+    # a pre-existing carpet at that path on the way. That falsifies the whole two-phase
+    # guarantee ("an ok:true sidecar implies the carpet beside it landed"), so it is
+    # refused STRUCTURALLY here rather than trusted to caller discipline.
+    #
+    # Compared on the RESOLVED paths, and therefore symmetric — it catches all three
+    # reachable spellings, not just the obvious one:
+    #   1. --out .../metrics_carpet_export.json                (carpet named as the sidecar)
+    #   2. the same path already holding a real carpet         (which would be destroyed)
+    #   3. metrics_carpet_export.json being a SYMLINK to the carpet, so the SIDECAR write
+    #      is the aliasing one while --out looks perfectly normal
+    # A basename test would miss (3) entirely. UI reachability is not theoretical: the
+    # operator's filter_glob is "*.json", so the sidecar is listed next to the carpets.
+    sidecar = _resolve_write_target(os.path.join(parent or ".", METRICS_NAME))
+    if path == sidecar:
+        raise ExportError(
+            f"refusing to write a carpet doc to {path}: it resolves to the same file as "
+            f"this directory's metrics sidecar ({METRICS_NAME}). The carpet and its "
+            f"sidecar must be separate files — otherwise the sidecar overwrites the "
+            f"carpet and the export reports success with no carpet on disk")
     return path
 
 

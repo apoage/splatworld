@@ -83,11 +83,22 @@ Two exits the script cannot control carry no sentinel: `blender -b -P script.py 
 `CARPET_EXPORT_RESULT PASS`, never merely the absence of `FAIL`. Documented in the addon; repeated here
 because it is easy to get wrong in a new gate.
 
-## 10. MINOR — one sidecar name per directory
+## 10. MAJOR (upgraded 2026-07-28) — one sidecar name per directory
 `metrics_carpet_export.json` is a fixed name, so two carpets exported into the same directory share
 one sidecar and it describes only the newest. The `out` field discloses which carpet it belongs to, so
-a consumer must CHECK that field rather than assume the sidecar describes the carpet next to it. Fix:
-name the sidecar after the carpet (`<name>.metrics.json`), which also removes items 4 and 7.
+a consumer must CHECK that field rather than assume the sidecar describes the carpet next to it.
+
+**Upgraded from MINOR after the round-5 lens reproduced the CONCURRENT case deterministically:** two
+exports into one directory (process A stalled before its green flip, B completing inside the stall)
+leave `sidecar ok=true instance_count=400` beside a carpet holding **7** instances, both processes
+exiting 0. That is verbatim the condition `test_a_FILE_SIZE_LIMIT_…` asserts is a violation — i.e. the
+two-phase guarantee ("an `ok:true` sidecar implies the carpet beside it landed") holds per-process but
+NOT under concurrent same-directory export. The v0.30.1 aliasing guard does not address this.
+
+**Fix: name the sidecar after the carpet (`<carpet-stem>.metrics.json`).** That is the root fix — it
+also removes items 4 and 7, and makes the aliasing class structurally impossible rather than guarded.
+Do this before anything automated consumes the sidecar, or before the carpet export is ever scripted
+to run in parallel.
 
 ## 11. Consumer guidance — `metrics.ok` is NOT "did the last export succeed"
 Failures that abort BEFORE `export_instances` (bad `--region`, `--proxy-size nan`, unresolvable

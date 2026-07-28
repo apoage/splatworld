@@ -167,7 +167,37 @@ in the previous round's fixes. That is the story worth recording here.
   `--headless` with "empty viewport image" — that is the documented dummy-renderer path, not a
   regression.)
 
-### Honest limitation on round 4
+### Round 5 (2026-07-28) — the gap below was CLOSED, and it paid for itself
+
+The limitation recorded in the next section was real, and closing it found three defects that four
+prior rounds and every objective gate had missed. An independent fail-closed lens attacked round 4 and
+found **2 MAJOR** — fixed in **v0.30.1**:
+
+- **A fail-open that reported success while shipping nothing.** `export_instances` never checked that
+  the carpet target and the sidecar were different files. When they aliased, **phase 3 (the green flip)
+  wrote the sidecar over the carpet it was meant to certify** — rc 0, `CARPET_EXPORT_RESULT PASS`, an
+  `ok:true` sidecar, and NO carpet on disk, destroying any carpet already at that path. It falsified
+  the shipped invariant, and **round 4's phase order is what made it destructive** (under
+  metrics-then-carpet the carpet survived). Reachable by a click: the operator's `filter_glob="*.json"`
+  lists the sidecar beside the carpets. Now refused structurally in `doc_target`, compared on RESOLVED
+  paths so it also catches a symlinked *sidecar* pointing at a normally-named carpet — the spelling a
+  basename test misses.
+- **The concurrency gate was bypassable a third time.** It matched double-quoted strings only; GDScript
+  accepts single quotes, so an added `'user://carpet_smoke_shared_doc.json'` was invisible while the
+  occurrence count stayed satisfied. Proven live — it wrote a machine-wide fixed name with the gate
+  green. Also, the checked expression ran to end-of-line, so a `_pid` anywhere later on the line
+  vouched for a fixed literal. Both closed and mutation-proven CAUGHT.
+
+It also **upgraded hardening item 10 MINOR → MAJOR**: under *concurrent* same-directory export an
+`ok:true` sidecar can still sit beside a carpet it never described (reproduced deterministically —
+`instance_count=400` beside a 7-instance carpet, both processes exiting 0). The aliasing guard does not
+address that; the root fix is `<carpet-stem>.metrics.json`. **Single-process export — every path the
+gates and the owner currently use — is unaffected**, which is why it was deferred rather than blocking.
+
+The lesson worth keeping: the two-phase sidecar was defended as "terminal" after round 4, and it had a
+hole no objective gate could see. Green suites and green gates did not substitute for an adversary.
+
+### Honest limitation on round 4 (superseded by round 5 above)
 Rounds 1–3 were verified by independent lenses that never wrote the code. **Round 4 was not.** The
 subagent budget was exhausted mid-round, so round 4's fixes were mutation-proven by the agent that
 implemented them (weaker — the writing context is the weakest reviewer), plus the orchestrator's own

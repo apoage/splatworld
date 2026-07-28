@@ -10,9 +10,11 @@ gate it. What would break without these:
   * no heavy load (gate 3) — the export path must never read a `.vply`'s VERTEX BODY.
     Proven structurally: a header claiming 1e6 vertices with ZERO body bytes exports
     successfully. Any body read (struct/numpy/seek+read) would raise on that file.
-  * header-parse drift — the stdlib header sniff here must agree exactly with
-    `ply_io._parse_header` (the authoritative reader) on a real written asset. The mirror
-    exists only because Blender's interpreter cannot import our numpy build.
+  * header-parse WIRING — there is no mirror to drift: the header parser was EXTRACTED to
+    the stdlib-only `precompute.core.ply_header`, which `ply_io` consumes as its
+    `_parse_header`, so `ply_io._parse_header is ply_header.parse_header` must hold. (It is
+    stdlib-only to keep the Blender lane dependency-free and cheap, NOT because Blender
+    cannot import `ply_io` — it can; Blender 5.2 bundles numpy.)
   * TRS-only — a non-uniform / mirrored / tilted proxy must FAIL the export with a clear
     error instead of silently emitting a wrong transform (relight.glsl transforms normals
     with a rotation-only mat3(model)).
@@ -720,7 +722,9 @@ def _reject_constant(name):
     raise AssertionError("non-finite JSON literal %r on disk" % name)
 
 
-# --- the sidecar always describes the LATEST attempt (invariant #7) -----------
+# --- an ok:true sidecar implies the carpet beside it landed (invariant #7) -----
+# NB: deliberately NOT "the sidecar always describes the latest attempt" — `export_instances`
+# explicitly disclaims that, because a phase-1 failure leaves the previous coherent pair.
 def test_a_failed_export_leaves_a_RED_sidecar(tmp_path):
     """No failure path used to write a sidecar at all, so after ANY failed export the
     `metrics_carpet_export.json` on disk was the last SUCCESSFUL run's `{"ok": true}` —
@@ -749,7 +753,8 @@ def test_a_failed_metrics_write_does_not_replace_the_carpet(tmp_path):
     """ATOMICITY. The carpet used to be written BEFORE the metrics, so a metrics write that
     failed (sidecar path unwritable / a directory) destroyed and replaced the previous
     carpet and *then* reported FAIL — the one failure mode where "nothing is written on
-    failure" did not hold. Metrics now go down first, so this aborts before the carpet."""
+    failure" did not hold. Phase 1 now writes the RED sidecar first, so an unwritable sidecar
+    aborts before the carpet is ever touched."""
     doc, reg = _doc(tmp_path, count=4, seed=9)
     out = tmp_path / "carpet.instances.json"
     out.write_text('{"PREVIOUS_CARPET": true}')
@@ -760,6 +765,60 @@ def test_a_failed_metrics_write_does_not_replace_the_carpet(tmp_path):
     assert json.loads(out.read_text()) == {"PREVIOUS_CARPET": True}, \
         "a failed export replaced the previous carpet"
     assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".")] == [], "temp left"
+
+
+def test_carpet_target_ALIASING_the_sidecar_is_refused(tmp_path):
+    """The carpet and its sidecar must be DIFFERENT files, checked on resolved paths.
+
+    Found by an independent lens AFTER the two-phase protocol shipped, and caused BY it:
+    when `--out` aliases the sidecar, phase 3 (the green flip) writes the sidecar OVER the
+    carpet it is meant to certify, so the export exits 0 / PASS having shipped an `ok:true`
+    sidecar and NO carpet — and destroys any carpet already at that path. The phase order is
+    what made it destructive (under metrics-then-carpet the carpet survived), and the
+    operator's `filter_glob="*.json"` lists the sidecar right next to the carpets, so it is
+    reachable by a click, not just by a typo.
+
+    Three spellings, all refused. Spelling 3 is why the check compares RESOLVED paths rather
+    than basenames — there `--out` looks perfectly normal and the SIDECAR is the alias."""
+    doc, reg = _doc(tmp_path, count=4, seed=5)
+
+    # 1. --out IS the sidecar name.
+    alias = tmp_path / core.METRICS_NAME
+    with pytest.raises(core.ExportError, match="metrics sidecar"):
+        core.export_instances(doc["instances"], reg, str(alias), region=doc["region"])
+    assert not alias.exists(), "refused export still created the aliased file"
+
+    # 2. Same, but a real carpet already lives there — it must SURVIVE.
+    alias.write_text('{"PREVIOUS_CARPET": true}')
+    with pytest.raises(core.ExportError, match="metrics sidecar"):
+        core.export_instances(doc["instances"], reg, str(alias), region=doc["region"])
+    assert json.loads(alias.read_text()) == {"PREVIOUS_CARPET": True}, \
+        "the aliased carpet was destroyed"
+    alias.unlink()
+
+    # 3. The SIDECAR is a symlink to a normally-named carpet, so the sidecar write aliases.
+    real = tmp_path / "meadow.instances.json"
+    real.write_text('{"PREVIOUS_CARPET": true}')
+    (tmp_path / core.METRICS_NAME).symlink_to(real)
+    with pytest.raises(core.ExportError, match="metrics sidecar"):
+        core.export_instances(doc["instances"], reg, str(real), region=doc["region"])
+    assert json.loads(real.read_text()) == {"PREVIOUS_CARPET": True}, \
+        "the symlink-aliased carpet was destroyed"
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".")] == [], "temp left"
+
+
+def test_a_normal_carpet_beside_its_sidecar_still_exports(tmp_path):
+    """Over-refusal guard for the above: the ORDINARY layout — a carpet and its sidecar as
+    two separate files in one directory — must keep working, including a second export into
+    the same directory and a carpet whose name merely CONTAINS the sidecar's stem."""
+    doc, reg = _doc(tmp_path, count=4, seed=5)
+    for name in ("meadow.instances.json",
+                 "metrics_carpet_export_backup.instances.json",  # contains the stem
+                 "a.instances.json"):
+        out = tmp_path / name
+        core.export_instances(doc["instances"], reg, str(out), region=doc["region"])
+        assert json.loads(out.read_text())["schema"] == core.SCHEMA
+        assert json.loads((tmp_path / core.METRICS_NAME).read_text())["ok"] is True
 
 
 def test_a_readonly_sidecar_export_LANDS_and_resets_the_mode(tmp_path):
@@ -1083,6 +1142,27 @@ def test_the_ply_header_split_rationale_is_the_TRUE_one():
             "%s no longer states the single-implementation reason" % path.name
     # ...and the single implementation it rests on is real
     assert ply_io._parse_header is ply_header.parse_header
+
+    # WHOLE-FILE sweep, not just the module docstring. The docstring-only version of this
+    # gate over-reached its own claim ("so the refuted one cannot creep back"): an
+    # independent lens found the refuted sentence still asserted as fact in a COMMENT 60
+    # lines below the docstring that refutes it, invisible to the check above. Any restated
+    # form of "Blender can't import numpy / has none of our deps" is the drift to catch;
+    # sentences that quote the claim IN ORDER TO REFUTE IT are fine, so the refuting
+    # qualifier must appear nearby.
+    for path in (REPO / "precompute" / "core" / "ply_header.py",
+                 REPO / "precompute" / "tools" / "carpet_export_core.py",
+                 REPO / "blender" / "splat_carpet_export.py",
+                 REPO / "precompute" / "tests" / "test_carpet_export_core.py"):
+        text = path.read_text()
+        for mo in re.finditer(r"(?i)numpy-less|none of our conda deps|cannot import (our )?"
+                              r"(numpy|ply_io)|can't import (our )?(numpy|ply_io)", text):
+            window = " ".join(text[max(0, mo.start() - 400):mo.end() + 400].lower().split())
+            assert re.search(r"not (for )?the reason|it can|bundles numpy|succeeds|false|"
+                             r"refut|used to claim|previously stated|workaround|"
+                             r"drift to catch", window), (
+                "%s asserts the REFUTED Blender/numpy rationale as fact at offset %d: %r"
+                % (path.name, mo.start(), mo.group(0)))
 
 
 def test_blender_deliverable_imports_without_bpy():

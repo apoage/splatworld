@@ -85,8 +85,11 @@ except ImportError:                     # pragma: no cover - exercised by the py
 
 # --- core import (repo-root sys.path insert; core is stdlib-only on purpose) ---
 def _core():
-    """Import the pure-python export core. Blender's bundled interpreter has none of our
-    conda deps, which is exactly why the core imports nothing but the stdlib."""
+    """Import the pure-python export core, which is stdlib-only on purpose: the Blender
+    lane should not depend on whichever numpy the host application happens to ship, nor pay
+    for a numpy import to answer "is this one of our PLYs". NOT because Blender cannot
+    import it — Blender 5.2 bundles numpy 2.3.4 and `from precompute.core import ply_io`
+    succeeds there (verified). See `precompute/core/ply_header.py`'s docstring."""
     repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if repo not in sys.path:
         sys.path.insert(0, repo)

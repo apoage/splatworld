@@ -523,6 +523,35 @@ def test_ui_operator_exports_and_rejects_non_uniform_scale(tmp_path):
     assert not out_bad.exists(), "a rejected export must write nothing"
 
 
+def _blank_gd_string_bodies(expr):
+    """`expr` with the CONTENTS of every string literal replaced by `X`, quotes kept.
+
+    Lets a caller ask "does this token appear OUTSIDE the string?" — needed because a token
+    search over raw text lets a literal vouch for itself: `"user://carpet_smoke._pid.%s"`
+    contains `_pid` as TEXT while substituting nothing (a live-proven bypass of the
+    per-process gate below)."""
+    out, quote = [], None
+    i = 0
+    while i < len(expr):
+        ch = expr[i]
+        if quote:
+            if ch == "\\":                      # keep escapes opaque, same as _gd_code_lines
+                out.append("XX")
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+                out.append(ch)
+            else:
+                out.append("X")
+        else:
+            if ch in "\"'":
+                quote = ch
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _gd_code_lines(src):
     """`src` split into lines with COMMENTS stripped — a `#` outside a string literal starts
     one. Needed so a fixed `user://` path cannot be waved through by a mention of `_pid` in a
@@ -565,16 +594,47 @@ def test_carpet_smoke_user_paths_are_ALL_per_process():
     src = (GODOT_PROJECT / "relight" / "tools" / "carpet_smoke.gd").read_text()
     assert "OS.get_process_id()" in src, "carpet_smoke fixtures are not per-process"
 
-    found = 0
-    for line in _gd_code_lines(src):
-        idx = line.find('"user://')
-        if idx < 0:
-            continue
-        found += line.count('"user://')
-        expr = line[idx:]           # the literal AND the substitution that feeds it
-        assert re.search(r"\b_pid\b", expr) or "OS.get_process_id()" in expr, (
+    # An independent lens defeated earlier versions of this gate FOUR times. Each hole below
+    # was proven LIVE (the mutant wrote a machine-wide fixed name in `user://` while both the
+    # gate and `carpet_smoke` stayed green), so every narrowing here is paying off a real
+    # bypass, not hypothetical paranoia:
+    #   1. double-quote-only matching — GDScript accepts single quotes, so an ADDED
+    #      `var f := 'user://…'` was invisible while the occurrence count stayed satisfied.
+    #   2. the checked expression ran to END OF LINE, so `… % [name] ; var _u := _pid`
+    #      passed: an unrelated later `_pid` vouched for a fixed literal.
+    #   3. `_pid` INSIDE the literal — `"user://carpet_smoke._pid.%s" % [name]` — because the
+    #      token search ran over raw text including string bodies, so the literal vouched for
+    #      ITSELF. A one-token authoring slip (placeholder written as text).
+    #   4. a placeholder/arg MISMATCH — `"user://carpet_smoke_%s" % [name, _pid]`. Godot
+    #      raises "not all arguments converted" and the result COLLAPSES to the literal
+    #      `user://carpet_smoke_%s`: one shared filename for every scratch path, i.e. worse
+    #      than the original bug, and nothing gates on engine ERROR lines.
+    # Hence: match either quote style AND a single-slash `user:/` (so a split scheme
+    # `"user:/" + "/…"` is seen), bound each expression at `;`, search for the PID token with
+    # string BODIES BLANKED (kills 3), and require the body to carry the `%d` the PID is
+    # formatted with (kills 4). `OS.get_user_data_dir()` is flagged separately because it
+    # reaches the same shared directory without any `user://` literal at all (bypass 3's
+    # sibling — the lens landed a fixed file that way too).
+    code = _gd_code_lines(src)
+    assert not any("get_user_data_dir" in ln for ln in code), (
+        "carpet_smoke reaches the shared user data dir without a user:// literal — "
+        "route scratch paths through _scratch_json so they carry the PID")
+
+    occurrences = []
+    for line in code:
+        for mo in re.finditer(r"""['"]user:/""", line):
+            expr = line[mo.start():].split(";")[0]
+            occurrences.append((line, expr))
+
+    for line, expr in occurrences:
+        outside = _blank_gd_string_bodies(expr)   # PID token must live OUTSIDE the literal
+        assert re.search(r"\b_pid\b", outside) or "OS.get_process_id()" in outside, (
             "fixed-name user:// path — concurrent runs would collide: %s" % line.strip())
-    assert found >= 3, "expected 3+ user:// scratch paths to check, walked %d" % found
+        assert "%d" in expr, (
+            "user:// path does not format the integer PID with %%d, so the PID is not "
+            "actually substituted into it: %s" % line.strip())
+    assert len(occurrences) >= 3, (
+        "expected 3+ user:// scratch paths to check, walked %d" % len(occurrences))
 
 
 @needs_godot

@@ -5,6 +5,64 @@ All notable changes. Versions are bumped by the dark-factory release ritual
 
 ## [Unreleased]
 
+## [0.30.1] — 2026-07-28
+- **Fixes two MAJOR findings from a fifth, independent verification round** — the round that closed
+  the one gap v0.30.0 shipped with (round 4 had been mutation-proven only by the agent that wrote it).
+  Running that lens was worth it: it found a fail-open that v0.30.0's own phase reordering had made
+  *worse*.
+- **`carpet_export_core.doc_target`: refuse a carpet target that aliases the metrics sidecar.**
+  v0.30.0's two-phase protocol (`ok:false` → carpet → flip `ok:true` last) never checked that the
+  carpet and sidecar were different files. When they aliased, **phase 3 wrote the sidecar over the
+  carpet it was supposed to certify**: the export exited 0 with `CARPET_EXPORT_RESULT PASS`, an
+  `ok:true` sidecar, and **no carpet on disk** — destroying any carpet already at that path. This
+  falsified the shipped invariant ("an `ok:true` sidecar implies the carpet beside it landed") and was
+  strictly worse than the ordering it replaced (under metrics-then-carpet the carpet survived). It was
+  reachable by a click, not just a typo: the operator's `filter_glob="*.json"` lists
+  `metrics_carpet_export.json` next to the carpets. Guarded structurally in `doc_target` — the single
+  vetting choke point, so `write_doc`, `export_instances` and the UI operator are all covered — and
+  compared on **resolved** paths, which is what catches the third spelling (a symlinked *sidecar*
+  pointing at a normally-named carpet, where `--out` looks entirely ordinary and a basename test sees
+  nothing). Gated on all three spellings plus an over-refusal guard for the ordinary layout.
+- **The concurrency gate: bypasses 3–6 closed (it has now been defeated and repaired four times).**
+  Beyond the two below, an independent lens landed two more LIVE bypasses — each writing a machine-wide
+  fixed name in the shared `user://` dir with the gate and `carpet_smoke` both green — and both are
+  ordinary authoring slips, not evasion: (a) **`_pid` inside the literal**
+  (`"user://carpet_smoke._pid.%s"`), where the token search ran over raw text so the string vouched for
+  ITSELF; and (b) a **placeholder/arg mismatch** (`"user://carpet_smoke_%s" % [name, _pid]`), where
+  Godot raises "not all arguments converted" and the result collapses to the literal
+  `user://carpet_smoke_%s` — one shared filename for EVERY scratch path, worse than the original bug,
+  and nothing gates on engine ERROR lines. Now: the PID token must appear with string BODIES BLANKED
+  (so a literal cannot vouch for itself), the expression must actually format the integer PID with
+  `%d`, `OS.get_user_data_dir()` is flagged (it reaches the same directory with no `user://` literal at
+  all — also proven live), and the scan matches single-slash `user:/` so a split `"user:/" + "/…"`
+  scheme is seen. All six known bypasses mutation-proven CAUGHT, real file green.
+- **The concurrency gate's first two bypasses.** `test_carpet_smoke_user_paths_are_ALL_per_process`
+  matched double-quoted strings only, and GDScript accepts single quotes — so an added
+  `var fixed := 'user://carpet_smoke_shared_doc.json'` was invisible while `found >= 3` stayed
+  satisfied by the legitimate per-PID literals. Proven live: the bypass wrote a machine-wide fixed
+  name and the gate stayed green. Second hole: the checked expression ran to end-of-line, so a fixed
+  literal passed whenever `_pid` appeared anywhere later on the same line. Now scans every occurrence
+  of either quote style and bounds each expression at the `;` separator. Both bypasses mutation-proven
+  CAUGHT, real file green. (This gate has now been defeated and repaired three times — it guards a
+  machine-wide shared `user://` directory, so it is worth the paranoia.)
+- **Docstring honesty — finished, in two passes.** The refuted "Blender's interpreter cannot import our
+  numpy build" claim outlived its own correction in four places: `_core()` in the addon, the
+  `test_carpet_export_core` module docstring (which also still called the extracted parser a "mirror"),
+  a COMMENT in `carpet_export_core.py` restating it as fact 60 lines below the docstring that refutes
+  it, and a stale "Metrics now go down first" reasoning comment. The first pass claimed completeness
+  and was wrong; the lens grepped rather than spot-checked and found the remaining two. All four are
+  now corrected — Blender 5.2 bundles numpy 2.3.4 and the import succeeds; the split buys one
+  implementation plus a dependency-free Blender import surface, nothing more. The rationale gate now
+  sweeps WHOLE FILES instead of only module docstrings, since docstring-only checking is exactly how
+  the comment slipped through while the gate claimed drift was impossible.
+- **Known, deliberately deferred:** the sidecar is one fixed name per DIRECTORY, so under *concurrent*
+  same-directory export an `ok:true` sidecar can still sit beside a carpet it never described
+  (reproduced deterministically: `instance_count=400` beside a 7-instance carpet, both processes
+  exiting 0). The aliasing guard does not address this. Root fix = `<carpet-stem>.metrics.json`, now
+  upgraded to **MAJOR** as item 10 of `tasks/2026-07-27-carpet-contract-hardening.md`. Single-process
+  export — every path the gates and the owner currently use — is unaffected.
+- Suite **260 → 262** passed (0 skipped). Five headless Godot gates + `smoke.sh` rc=0.
+
 ## [0.30.0] — 2026-07-27
 - **M4 task 6 — Blender carpet-export addon (the SECONDARY carpet producer)**
   (`tasks/2026-07-27-m4-blender-carpet-export.md`; M/medium). New `blender/splat_carpet_export.py`
