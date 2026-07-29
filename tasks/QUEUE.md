@@ -96,7 +96,20 @@ gated rows (noting why), and treats FILLER rows as parallel/anytime slices. Rows
 > by a real cross-producer fail-open: Splat Studio silently destroys a `blender_zup` carpet) — next
 > run? POST-M4 track recorded: Cycles→GS A/B asset harness (`docs/decisions.md` 2026-07-27).
 
+> 🎯 **SCOPED RUN (2026-07-29): take ONLY `tasks/2026-07-27-carpet-contract-hardening.md` items
+> 1/2/3/10** (banner in the task file). Reachable cross-producer fail-opens + the sidecar rename that
+> subsumes items 4+7 and makes the aliasing class structural. (1) Splat Studio fail-closed on a
+> `blender_zup` doc; (2) loader rejects dup variant ids + requires scale/yaw; (3) `carpet_perf`
+> fixture PID-suffix; (10) sidecar → `<carpet-stem>.metrics.json`. Each mutation-provable. Deferred:
+> 5/6/8/12/13, notes 9/11, D11 (owner call). No GDGS/PLY-schema/relight.glsl. One task, then stop for
+> planner reconcile. **ARMED** (`state.json` armed:true).
+
 Last groomed:
+**2026-07-29 (hardening armed)** — armed the scoped carpet-contract-hardening run (items 1/2/3/10)
+after M4 task 6 shipped. Item 10 (sidecar rename) pulled IN despite the earlier "defer" because its
+fix subsumes items 4+7 and makes aliasing structural — a net simplification, done before any
+automated sidecar consumer exists. Also recorded the Blender-interop architecture (extended data
+never round-trips Blender; instructions-only) in `docs/decisions.md`. Prior:
 **2026-07-28 (M4 task 6 shipped)** — Blender carpet-export SHIPPED v0.30.0+v0.30.1, planner verified
 GREEN (pytest 262; aliasing fail-open mutation-proved; one-site conversion). M4 producers now: Blender
 export (task 6) DONE + factory-gateable; Godot Splat Studio (task 4b/5) owner-attended (WYSIWYG).
@@ -176,7 +189,7 @@ flight, not yet a task.
 
 | # | Task | Size | Note |
 |---|------|------|------|
-| **1?** | **`tasks/2026-07-27-carpet-contract-hardening.md`** (carpet cross-producer hardening) | M | **Candidate next run (owner call).** 13 items headed by a REAL reachable fail-open: **Splat Studio silently destroys a `blender_zup` carpet**. MAJOR item 10 = concurrent same-dir export mispairs sidecar↔carpet (single-process unaffected; blocking ONLY if `run.py --all-assets` parallel dispatch lands first). Factory-gateable. Could scope to just the reachable fail-opens. |
+| **1** | **`tasks/2026-07-27-carpet-contract-hardening.md`** (carpet cross-producer hardening — items 1/2/3/10) | M | **ARMED (2026-07-29).** Scoped to the reachable fail-opens + one net-simplifying rename: (1) Splat Studio fail-closed on non-`godot` frame; (2) loader strictness (reject dup ids, require scale/yaw, log `[]`); (3) `carpet_perf` fixture PID-suffix; (10) sidecar → `<carpet-stem>.metrics.json` (subsumes items 4+7, makes aliasing structural). Deferred: 5/6/8/12/13, notes 9/11, D11. Each mutation-provable. |
 | ~~—~~ | ~~`tasks/2026-07-27-m4-blender-carpet-export.md`~~ (M4 task 6 — Blender carpet-export) | M | ✅ **SHIPPED v0.30.0+v0.30.1 (2026-07-28, planner-verified GREEN).** `blender/splat_carpet_export.py` + `carpet_export_core.py` + `ply_header.py` + one loader conversion. 5 owner-session rounds caught+fixed a fail-open (out↔sidecar aliasing) + 2 bypasses. pytest 262; aliasing guard mutation-proved RED. `5109f0e`+`d4ca10d`. Opened D11 (glTF 180° yaw) + the hardening task above. |
 | ~~1~~ | ~~`tasks/2026-07-25-schema-v2-emission.md`~~ (SCHEMA v2 — add `emission` channel) | M | ✅ **SHIPPED v0.29.0 (2026-07-26, planner-verified GREEN).** emission_r/g/b + SCHEMA_VERSION 1→2 + exporter + Godot importer (48→64 B) + relight.glsl (unlit additive) in ONE commit (`8356650`). Back-compat (v1→emission=0), default-0 byte-identical render. pytest 163; additivity mutation-proved RED; real-Godot smoke on v1 mirror PASS emission=[0,0]. Buffer layout + MINOR in `docs/decisions.md`. |
 | ⏸ | ~~`tasks/2026-07-24-label-v2-segmodel.md`~~ (`label` v2 — open-vocab seg backend) | XL | ⏸ **PARKED 2026-07-25 — reframed.** The classifier→constant-trans chain is scaffolding around a v1 shortcut. `decompose` (GI-GS) ALREADY estimates opaque PBR (albedo/normal/rough); the ONLY gap a classifier addressed is **transmission/translucency**, which standard PBR/seg models don't output. Superseded by the transmission-estimation survey (`docs/decisions.md` 2026-07-25). Revisit only if per-Gaussian transmission needs a labeling assist. |

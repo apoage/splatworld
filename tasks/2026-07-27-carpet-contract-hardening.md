@@ -1,3 +1,28 @@
+> 🎯 **SCOPED RUN (2026-07-29): take ONLY items 1, 2, 3, 10 below.** Owner-armed. The reachable
+> fail-opens + one net-simplifying rename. Each needs a non-vacuous, mutation-provable gate.
+> **IN SCOPE:**
+> - **Item 1 (MAJOR)** — Splat Studio must FAIL CLOSED on a non-`godot` frame. `open_doc`
+>   (`scatter_core.gd:571`) + `load_from` (`splat_studio.gd:240`) validate `schema` AND `frame`;
+>   a `blender_zup` doc handed to Splat Studio refuses LOUDLY (never silently drops instances +
+>   re-emits a frame-lying `godot` doc). **Gate:** a real `blender_zup` carpet → Splat Studio
+>   load/open refuses (fail-closed), mutation-proven (guard removed → the silent-destroy reproduces).
+> - **Item 2** — loader strictness (`carpet_loader.gd`): REJECT duplicate variant ids (loud, no
+>   legitimate use — silent wrong-data today); REQUIRE `scale` and `yaw` explicitly (refuse if
+>   missing, don't default); `instances: []` stays loadable but LOGS. **Gates:** dup-id refused;
+>   missing scale/yaw refused; `instances:[]` logs. Each mutation-proven.
+> - **Item 3** — `carpet_perf.gd` `user://` fixtures PID-suffixed (kill the fixed-name race, exactly
+>   as `carpet_smoke.gd` already does). **Gate:** no fixed `user://carpet_perf_*` fixture name
+>   remains (repo check); perf smoke still PASS.
+> - **Item 10** — rename the export sidecar `metrics_carpet_export.json` → **`<carpet-stem>.metrics.json`**
+>   (`carpet_export_core.py` + `.gitignore` + `carpet_smoke.gd`/tests that reference the old name).
+>   This **subsumes items 4 and 7** (delete/rework them) and makes the out↔sidecar aliasing class
+>   STRUCTURAL (two carpets in one dir get distinct sidecars). **Gates:** sidecar name tracks the
+>   carpet stem; two carpets in one directory produce two distinct sidecars; existing aliasing +
+>   two-phase tests still green (updated to the new name); suite green.
+> **OUT OF SCOPE this run:** items 5, 6, 8, 12, 13 (minor/cosmetic/opt-in), items 9 & 11
+> (already-documented gate-author notes), and **D11** (owner convention call, `tasks/DECISIONS.md`).
+> Do NOT touch GDGS, the PLY schema, or `relight.glsl`. One scoped run; stop for planner reconcile.
+
 # Carpet-contract hardening — cross-producer fail-open + loader strictness asymmetries
 
 **Size/risk:** S–M / medium. **Status:** SEEDED 2026-07-27 by the M4-task-6 verification panel
