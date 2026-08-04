@@ -44,6 +44,13 @@
 >   same-stem pairs + `test_export_sidecars_are_GITIGNORED`
 > NOT done by the implementer (orchestrator owns the release ritual): `VERSION` bump + `CHANGELOG.md`.
 >
+> ⟢ **PLANNER-VERIFIED GREEN (2026-08-04):** re-ran in the MAIN tree — pytest 281, five Godot gates
+> PASS; the two headline predicates mutation-proven RED→GREEN by hand (item 1: destroy-guard removed →
+> `op_count 2→0 / children 2→0 / materials 5→0`; item 10: `.metrics.json` reservation removed →
+> `test_a_carpet_named_like_a_SIDECAR_is_refused_and_SURVIVES` RED). Both restored clean. Reconciled
+> to `tasks/QUEUE.md` (residuals + the `carpet_loader.gd` `String()` seed → ranked row #1). The
+> STATUS banner below is the implementer's and remains authoritative.
+>
 > 🎯 **SCOPED RUN (2026-07-29): take ONLY items 1, 2, 3, 10 below.** Owner-armed. The reachable
 > fail-opens + one net-simplifying rename. Each needs a non-vacuous, mutation-provable gate.
 > **IN SCOPE:**

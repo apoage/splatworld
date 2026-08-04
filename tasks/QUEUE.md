@@ -96,15 +96,37 @@ gated rows (noting why), and treats FILLER rows as parallel/anytime slices. Rows
 > by a real cross-producer fail-open: Splat Studio silently destroys a `blender_zup` carpet) — next
 > run? POST-M4 track recorded: Cycles→GS A/B asset harness (`docs/decisions.md` 2026-07-27).
 
-> 🎯 **SCOPED RUN (2026-07-29): take ONLY `tasks/2026-07-27-carpet-contract-hardening.md` items
-> 1/2/3/10** (banner in the task file). Reachable cross-producer fail-opens + the sidecar rename that
-> subsumes items 4+7 and makes the aliasing class structural. (1) Splat Studio fail-closed on a
-> `blender_zup` doc; (2) loader rejects dup variant ids + requires scale/yaw; (3) `carpet_perf`
-> fixture PID-suffix; (10) sidecar → `<carpet-stem>.metrics.json`. Each mutation-provable. Deferred:
-> 5/6/8/12/13, notes 9/11, D11 (owner call). No GDGS/PLY-schema/relight.glsl. One task, then stop for
-> planner reconcile. **ARMED** (`state.json` armed:true).
+> ✅ **SCOPED RUN DONE (2026-08-04): carpet-contract hardening items 1/2/3/10 SHIPPED v0.31.0**
+> (`tasks/2026-07-27-carpet-contract-hardening.md`, items 1/2/3/10). Item 1 Splat Studio fails closed
+> on any UNREPLAYABLE doc (blender_zup frame AND godot-frame instances-only — the real predicate is
+> replayability, not frame; drift LOADS+warns); item 2 loader requires yaw/scale + rejects dup ids
+> (`validate_doc` mirrors it); item 3 `user://` fixtures PID-suffixed; item 10 sidecar →
+> `<carpet-stem>.metrics.json` (injective derivation + `.metrics.json` RESERVED as an `--out` suffix;
+> subsumes items 4+7; aliasing now structural). Commit `c90afe0` + tag v0.31.0, handoff
+> `983311f`, config `5e78110`, arming lore `762c6bc`. Run took 3 fix cycles — first cut would have
+> shipped TWO lies (item 1 guarded frame not unreplayability → instances-only carpet still zeroed the
+> session; item 10 claimed structural while DELETING a v0.30.1 refusal). Round-3 regression (an
+> over-broad "refuse on integrity==false" that would version-lock every saved studio doc) was the
+> planner-spec's error, caught by the regression judge, recorded in the changelog. Planner
+> INDEPENDENTLY re-verified GREEN in the MAIN tree: pytest 281, five Godot gates PASS; item 1
+> mutation-proven (destroy-guard removed → `op_count 2→0 / children 2→0 / materials 5→0`, gate RED)
+> and item 10 mutation-proven (`.metrics.json` reservation removed → sidecar-named carpet destroyed,
+> `test_a_carpet_named_like_a_SIDECAR_is_refused_and_SURVIVES` RED); both restored clean. Factory
+> **disarmed** (`state.json` armed:false). Nothing pushed (`allow_push:false` — 6 commits unpushed).
+> Residuals: items 5/6/8/12/13 + notes 9/11 open (see task file); D11 still an OPEN owner call; NEW
+> seed — `carpet_loader.gd:153/:186` use the `String()` constructor on doc-controlled schema/frame
+> (hard SCRIPT ERROR on wrong-typed value → empty dict, callers fail closed by accident with an empty
+> diagnostic); the new `scatter_core` code documents that exact hazard and uses `str()`, the loader's
+> twin sites were left alone. Disclosed residuals: `docs/2026-08-04-handoff-carpet-contract-hardening-v0.31.0.md`.
 
 Last groomed:
+**2026-08-04 (hardening shipped + verified)** — carpet-contract hardening items 1/2/3/10 SHIPPED
+v0.31.0, planner-verified GREEN (pytest 281; items 1+10 mutation-proven RED→GREEN in the MAIN tree;
+factory disarmed). Real item-1 predicate turned out to be replayability, not frame — the run caught
+its own two first-cut lies over 3 fix cycles. Item 10 (sidecar rename) landed as planned (subsumes
+items 4+7, aliasing structural). Residuals demoted to ranked row #1; the `carpet_loader.gd`
+`String()` hazard the panel surfaced is folded in as the highest-value residual. **Owner calls still
+OPEN:** D11 (glTF 180° yaw) + the post-M4 asset-quality track (Cycles→GS A/B). Prior:
 **2026-07-29 (hardening armed)** — armed the scoped carpet-contract-hardening run (items 1/2/3/10)
 after M4 task 6 shipped. Item 10 (sidecar rename) pulled IN despite the earlier "defer" because its
 fix subsumes items 4+7 and makes aliasing structural — a net simplification, done before any
@@ -189,7 +211,8 @@ flight, not yet a task.
 
 | # | Task | Size | Note |
 |---|------|------|------|
-| **1** | **`tasks/2026-07-27-carpet-contract-hardening.md`** (carpet cross-producer hardening — items 1/2/3/10) | M | **ARMED (2026-07-29).** Scoped to the reachable fail-opens + one net-simplifying rename: (1) Splat Studio fail-closed on non-`godot` frame; (2) loader strictness (reject dup ids, require scale/yaw, log `[]`); (3) `carpet_perf` fixture PID-suffix; (10) sidecar → `<carpet-stem>.metrics.json` (subsumes items 4+7, makes aliasing structural). Deferred: 5/6/8/12/13, notes 9/11, D11. Each mutation-provable. |
+| ~~—~~ | ~~`tasks/2026-07-27-carpet-contract-hardening.md`~~ (carpet cross-producer hardening — items 1/2/3/10) | M | ✅ **SHIPPED v0.31.0 (2026-08-04, planner-verified GREEN).** Items 1/2/3/10; real item-1 predicate = replayability not frame. pytest 281, five Godot gates PASS; items 1+10 mutation-proven RED→GREEN in the MAIN tree. `c90afe0`+tag. Residuals 5/6/8/12/13 + notes 9/11 still open (task file); NEW seed row below for the `carpet_loader.gd` `String()` hazard. |
+| **1** | **`tasks/2026-07-27-carpet-contract-hardening.md`** residual hygiene (items 5/6/8/12/13, notes 9/11) + NEW: `carpet_loader.gd:153/:186` `String()`→`str()` on doc-controlled schema/frame (wrong-typed value = hard SCRIPT ERROR → empty dict, callers fail closed by accident with an empty diagnostic; `scatter_core`'s twin sites already use `str()`) | S | Reachable, mutation-provable, low-risk. The `String()`-hazard is the highest-value residual (a doc-controlled hard crash with a silent-empty diagnosis); the rest are MINOR/cosmetic. Not armed — owner's call whether it's the next run. |
 | ~~—~~ | ~~`tasks/2026-07-27-m4-blender-carpet-export.md`~~ (M4 task 6 — Blender carpet-export) | M | ✅ **SHIPPED v0.30.0+v0.30.1 (2026-07-28, planner-verified GREEN).** `blender/splat_carpet_export.py` + `carpet_export_core.py` + `ply_header.py` + one loader conversion. 5 owner-session rounds caught+fixed a fail-open (out↔sidecar aliasing) + 2 bypasses. pytest 262; aliasing guard mutation-proved RED. `5109f0e`+`d4ca10d`. Opened D11 (glTF 180° yaw) + the hardening task above. |
 | ~~1~~ | ~~`tasks/2026-07-25-schema-v2-emission.md`~~ (SCHEMA v2 — add `emission` channel) | M | ✅ **SHIPPED v0.29.0 (2026-07-26, planner-verified GREEN).** emission_r/g/b + SCHEMA_VERSION 1→2 + exporter + Godot importer (48→64 B) + relight.glsl (unlit additive) in ONE commit (`8356650`). Back-compat (v1→emission=0), default-0 byte-identical render. pytest 163; additivity mutation-proved RED; real-Godot smoke on v1 mirror PASS emission=[0,0]. Buffer layout + MINOR in `docs/decisions.md`. |
 | ⏸ | ~~`tasks/2026-07-24-label-v2-segmodel.md`~~ (`label` v2 — open-vocab seg backend) | XL | ⏸ **PARKED 2026-07-25 — reframed.** The classifier→constant-trans chain is scaffolding around a v1 shortcut. `decompose` (GI-GS) ALREADY estimates opaque PBR (albedo/normal/rough); the ONLY gap a classifier addressed is **transmission/translucency**, which standard PBR/seg models don't output. Superseded by the transmission-estimation survey (`docs/decisions.md` 2026-07-25). Revisit only if per-Gaussian transmission needs a labeling assist. |
