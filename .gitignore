@@ -67,7 +67,12 @@ godot/gs_assets/*_env_sh.json
 # M4 perf-scratch carpets + clean_relight metrics (local, derived — not tracked)
 godot/gs_assets/*.instances.json
 godot/gs_assets/metrics_clean.json
-# blender/splat_carpet_export.py drops its export metrics beside the emitted carpet
+# blender/splat_carpet_export.py drops its export metrics beside the emitted carpet, named
+# after it (`meadow.instances.json` -> `meadow.metrics.json`, carpet_export_core.METRICS_SUFFIX)
+godot/gs_assets/*.metrics.json
+# ...and the PRE-RENAME fixed name, kept because the glob above does NOT match it: any machine
+# that exported before the rename still has this file, and an untracked file there dirties the
+# tree that `precompute/smoke.sh` and the commit gate both require to be clean.
 godot/gs_assets/metrics_carpet_export.json
 # ...and writes both artifacts through a same-directory temp file
 # (`.<basename>.tmp-<pid>`, carpet_export_core._atomic_write_json). Handled failures clean it

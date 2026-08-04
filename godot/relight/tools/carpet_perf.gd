@@ -43,10 +43,21 @@ const RelightPlyLoader = preload("res://relight/relight_ply_loader.gd")
 
 const HERO_A := "res://gs_assets/pxl_144634.vply"
 const HERO_B := "res://gs_assets/pxl_131945.vply"
-const TINY_A := "user://carpet_perf_tiny_a.vply"
-const TINY_B := "user://carpet_perf_tiny_b.vply"
-const TINY_JSON := "user://carpet_perf_tiny.json"
-const HERO_JSON := "user://carpet_perf_hero.json"
+
+# ---- per-RUN scratch fixtures (concurrency) ---------------------------------
+# `user://` is ONE directory shared by every Godot process on the machine, and this harness
+# has several launchers (the headless structure gate by hand or from a wrapper, and the
+# DISPLAY=:0 3b one-shot). With FIXED fixture names two concurrent runs overwrite each
+# other's fixtures/JSON mid-parse — the exact collision reproduced for `carpet_smoke.gd`
+# (a RED run with "Parse JSON failed" / "not a JSON object"), which is why that gate's
+# scratch paths are PID-suffixed. Same treatment here: suffixing every scratch path with
+# the PID makes collision structurally impossible, and `_finish` removes this run's files
+# so they do not accumulate one set per invocation.
+var _pid: int = OS.get_process_id()
+var TINY_A: String = "user://carpet_perf_%d_tiny_a.vply" % _pid
+var TINY_B: String = "user://carpet_perf_%d_tiny_b.vply" % _pid
+var TINY_JSON: String = "user://carpet_perf_%d_tiny.json" % _pid
+var HERO_JSON: String = "user://carpet_perf_%d_hero.json" % _pid
 
 const DEFAULT_FPS_MIN := 60.0
 const TARGET_W := 1920                # perf spec resolution (CLAUDE.md: 60 fps @ 1080p)
@@ -471,6 +482,12 @@ func _write_tiny_relightply(path: String, n: int, albedo_base: float) -> void:
 
 
 func _finish() -> void:
+	# Remove this run's PID-suffixed scratch fixtures (they are per-run now, so leaving them
+	# would accumulate one set per invocation). Failures are ignored — cleanup must never
+	# change the verdict. An external CARPET_JSON carpet is never ours to delete.
+	for p in [TINY_A, TINY_B, TINY_JSON, HERO_JSON]:
+		DirAccess.remove_absolute(p)
+
 	# Sentinel = STRUCTURE self-check only (the task-3a DoD). Exit code = structure AND the
 	# real-display perf budget, so a 3b perf miss exits nonzero while the sentinel still
 	# reports that the harness/structure itself worked.

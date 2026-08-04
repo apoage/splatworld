@@ -547,9 +547,15 @@ def validate_doc(doc: Any, variant_disk_paths: dict | None = None) -> list:
     """Emitter self-check: returns a list of human-readable problems ([] == valid).
 
     Mirrors `carpet_loader.gd::load_carpet`'s VALIDATION PASS field for field (schema
-    tag, known frame, non-empty variants each with id+path, every instance an object
-    referencing a known variant with 3 finite numeric pos components, a finite numeric
-    yaw and a finite numeric scale > 0), so anything this accepts the loader accepts.
+    tag, known frame, non-empty variants each with a UNIQUE id + a path, every instance an
+    object referencing a known variant with 3 finite numeric pos components, and `yaw` /
+    `scale` PRESENT — the loader requires them explicitly rather than defaulting — each a
+    finite number, scale > 0), so anything this accepts the loader accepts.
+
+    The presence rows are not decoration: while they were missing, this validator returned
+    [] for an instance carrying neither `yaw` nor `scale`, so the export wrote the carpet,
+    flipped its sidecar GREEN and printed PASS for a doc the loader then REFUSED. Every row
+    of the mirror is pinned by `test_validate_doc_catches_every_broken_field`.
 
     It is STRICTER in two emitter-only ways: duplicate variant ids are a problem (the
     loader resolves them last-write-wins, which would silently mis-bind materials), and
@@ -620,13 +626,21 @@ def validate_doc(doc: Any, variant_disk_paths: dict | None = None) -> list:
         if (not isinstance(pos, list) or len(pos) != 3
                 or any(_num(c) is None for c in pos)):
             problems.append(f"{tag} 'pos' must be 3 finite numbers, got {pos!r}")
-        if _num(inst.get("yaw", 0.0)) is None:
+        # PRESENCE first, mirroring the loader: an absent `yaw`/`scale` is a problem, NOT a
+        # defaulted 0 / 1.0. Reading them with a default here made this validator strictly
+        # more permissive than the loader it claims to mirror.
+        if "yaw" not in inst:
+            problems.append(f"{tag} has no 'yaw' (the contract requires it explicitly)")
+        elif _num(inst["yaw"]) is None:
             problems.append(f"{tag} 'yaw' is not a finite number")
-        sc = _num(inst.get("scale", 1.0))
-        if sc is None:
-            problems.append(f"{tag} 'scale' is not a finite number")
-        elif sc <= 0.0:
-            problems.append(f"{tag} 'scale' {sc} must be > 0")
+        if "scale" not in inst:
+            problems.append(f"{tag} has no 'scale' (the contract requires it explicitly)")
+        else:
+            sc = _num(inst["scale"])
+            if sc is None:
+                problems.append(f"{tag} 'scale' is not a finite number")
+            elif sc <= 0.0:
+                problems.append(f"{tag} 'scale' {sc} must be > 0")
     return problems
 
 
@@ -651,6 +665,14 @@ def is_protected_write(path: str) -> bool:
 # anything else is somebody's asset. Simpler and more predictable than sniffing the
 # existing file's content (which cannot protect a NEW path at all).
 DOC_SUFFIX = ".json"
+
+# The full tail the contract names a carpet doc with. NOT enforced (DOC_SUFFIX is what
+# `doc_target` requires) — it is the ONE spelling `metrics_path_for` gives the pretty
+# pairing to, so `meadow.instances.json` pairs with `meadow.metrics.json` rather than
+# `meadow.instances.json.metrics.json`. Matched CASE-SENSITIVELY, and only when the
+# remaining stem is not itself `.json`-tailed: both conditions are load-bearing for
+# injectivity — see `metrics_path_for`.
+DOC_CONTRACT_SUFFIX = ".instances.json"
 
 
 def _resolve_write_target(path: str) -> str:
@@ -730,12 +752,31 @@ def doc_target(path: str) -> str:
     absolute path. Split out from `write_doc` so `export_instances` can vet the target
     BEFORE it writes the metrics sidecar — otherwise a refused `--out` (protected root,
     non-`.json`, missing dir) would still drop a sidecar next to a carpet it never wrote."""
+    given = path
     path = _resolve_write_target(path)
     if not path.lower().endswith(DOC_SUFFIX):
         raise ExportError(
             f"refusing to write a carpet doc to {path}: the splat_carpet contract is "
             f"'<name>.instances.json', so --out must end in '{DOC_SUFFIX}'. Writing "
             f"truncates the target, and a mistyped variant path would destroy the asset")
+    # METRICS_SUFFIX is RESERVED for derived output. A carpet may not be named like a
+    # sidecar, because the sidecar name is DERIVED from some other carpet's name and would
+    # then be written straight over this one: with a real carpet at `meadow.metrics.json`,
+    # exporting `meadow.instances.json` resolves its sidecar onto that carpet and destroys
+    # it at exit 0 / PASS. Refusing the whole suffix makes the two namespaces DISJOINT, which
+    # is stronger than chasing individual collisions (`metrics_path_for` is injective, but
+    # injectivity says nothing about a file somebody else put at a sidecar name).
+    # Both spellings are checked — the name the author WROTE and the name it RESOLVES to —
+    # for the same reason `_resolve_write_target` matches both: a symlink can add or remove
+    # the tail, and either direction is a carpet in the sidecar namespace.
+    for candidate in (os.path.abspath(given), path):
+        if candidate.lower().endswith(METRICS_SUFFIX):
+            raise ExportError(
+                f"refusing to write a carpet doc to {candidate}: '{METRICS_SUFFIX}' is "
+                f"RESERVED for the derived metrics sidecar, so a carpet may not be named "
+                f"like one — another carpet's sidecar write would land on it and destroy "
+                f"it while the export reported success. Name the carpet "
+                f"'<name>.instances.json'")
     parent = os.path.dirname(path)
     if parent and not os.path.isdir(parent):
         raise ExportError(f"output directory does not exist: {parent}")
@@ -743,24 +784,25 @@ def doc_target(path: str) -> str:
     # green flip) writes the sidecar OVER the carpet it is supposed to certify, and the
     # export exits 0 / PASS having shipped an `ok:true` sidecar and NO carpet — destroying
     # a pre-existing carpet at that path on the way. That falsifies the whole two-phase
-    # guarantee ("an ok:true sidecar implies the carpet beside it landed"), so it is
-    # refused STRUCTURALLY here rather than trusted to caller discipline.
+    # guarantee ("an ok:true sidecar implies the carpet beside it landed").
     #
-    # Compared on the RESOLVED paths, and therefore symmetric — it catches all three
-    # reachable spellings, not just the obvious one:
-    #   1. --out .../metrics_carpet_export.json                (carpet named as the sidecar)
-    #   2. the same path already holding a real carpet         (which would be destroyed)
-    #   3. metrics_carpet_export.json being a SYMLINK to the carpet, so the SIDECAR write
-    #      is the aliasing one while --out looks perfectly normal
-    # A basename test would miss (3) entirely. UI reachability is not theoretical: the
-    # operator's filter_glob is "*.json", so the sidecar is listed next to the carpets.
-    sidecar = _resolve_write_target(os.path.join(parent or ".", METRICS_NAME))
+    # The NAME collision is handled ABOVE, by reserving METRICS_SUFFIX: a legal `--out` never
+    # ends in it, and the derived sidecar always does, so the two names cannot be equal.
+    # (Naming the sidecar after the carpet alone was NOT enough — the derivation is injective
+    # but its output is still a real filename, which is what the reservation covers.)
+    # What survives is the SYMLINK spelling — `<stem>.metrics.json` being a symlink to the
+    # carpet, so the SIDECAR write is the aliasing one while `--out` looks perfectly normal —
+    # which a basename test would miss entirely. That one is refused here, on the RESOLVED
+    # paths. UI reachability is not theoretical: the operator's filter_glob is "*.json", so
+    # sidecars are listed next to the carpets.
+    sidecar = _resolve_write_target(metrics_path_for(path))
     if path == sidecar:
         raise ExportError(
-            f"refusing to write a carpet doc to {path}: it resolves to the same file as "
-            f"this directory's metrics sidecar ({METRICS_NAME}). The carpet and its "
-            f"sidecar must be separate files — otherwise the sidecar overwrites the "
-            f"carpet and the export reports success with no carpet on disk")
+            f"refusing to write a carpet doc to {path}: it resolves to the same file as its "
+            f"metrics sidecar ({os.path.basename(metrics_path_for(path))} — resolve the "
+            f"symlink). The carpet and its sidecar must be separate files, otherwise the "
+            f"sidecar overwrites the carpet and the export reports success with no carpet "
+            f"on disk")
     return path
 
 
@@ -771,7 +813,72 @@ def write_doc(doc: dict, path: str) -> None:
 
 
 # --- metrics (invariant #7: a check that FAILS if the export broke) ----------
-METRICS_NAME = "metrics_carpet_export.json"
+# The sidecar is named AFTER THE CARPET: `meadow.instances.json` -> `meadow.metrics.json`.
+#
+# It used to be one fixed name per DIRECTORY (`metrics_carpet_export.json`), which made
+# "the sidecar beside the carpet describes that carpet" a claim a consumer had to VERIFY
+# (by reading the `out` field) rather than a property of the layout. Two reachable failures:
+#   * two carpets exported into one directory shared one sidecar, so it described only the
+#     newest — silently, both exports exiting 0;
+#   * CONCURRENTLY (process A stalled inside its two-phase window, B completing inside the
+#     stall) the directory ended up holding `ok:true instance_count=400` beside a carpet
+#     with 7 instances, both processes exiting 0. That is verbatim the state
+#     `test_a_FILE_SIZE_LIMIT_cannot_produce_a_GREEN_sidecar_for_an_unwritten_carpet`
+#     asserts is a violation: the two-phase guarantee held per-process but NOT across two
+#     processes writing the same directory.
+# Naming the sidecar after the carpet makes both STRUCTURALLY impossible rather than
+# guarded: `metrics_path_for` is INJECTIVE over every legal `--out` (proof in its docstring),
+# so two exports to DIFFERENT `--out` names can never share a sidecar, and the pairing is
+# readable off the filenames. Two exports to the SAME `--out` still race, by definition.
+#
+# The suffix is also RESERVED: `doc_target` refuses an `--out` ending in it. Injectivity
+# alone would not have been enough — the derived sidecar is a real filename, so without the
+# reservation an unrelated export's sidecar write could land on a carpet somebody named
+# `meadow.metrics.json` (reproduced: exit 0 / PASS, carpet gone). Reserving it keeps the
+# derived-output namespace disjoint from the carpet namespace instead.
+METRICS_SUFFIX = ".metrics.json"
+
+
+def metrics_path_for(out_path: str) -> str:
+    """The sidecar path for the carpet doc `out_path` — `<carpet-stem>.metrics.json` in the
+    carpet's own directory. Resolves nothing and writes nothing (see `write_metrics` for the
+    guarded write); pass the same `out_path` the carpet was written to.
+
+    INJECTIVE over every legal `--out` (`doc_target` requires a `.json` tail, case-insensitive,
+    and REFUSES a `METRICS_SUFFIX` tail). Injectivity is the whole point: it is what makes
+    "the sidecar beside the carpet describes THAT carpet" a property of the layout instead of
+    a claim a consumer has to verify. Two branches:
+
+      * PRETTY — `X` + `.instances.json` (that exact spelling, and only when `X` is non-empty
+        and does not itself end in `.json`) -> `X` + `.metrics.json`. The canonical contract
+        tail, so the common case reads as the obvious pair.
+      * APPEND — every other legal name `N` -> `N` + `.metrics.json`, the FULL name kept:
+        `meadow.json` -> `meadow.json.metrics.json`, `SHOUTY.JSON` ->
+        `SHOUTY.JSON.metrics.json`, `meadow.instances.JSON` ->
+        `meadow.instances.JSON.metrics.json`.
+
+    Why that is injective. Within APPEND, the only name mapping to `N.metrics.json` is `N`.
+    Within PRETTY, `X` is recovered from `X.metrics.json` and the input is `X.instances.json`.
+    Across the two, a collision needs a legal APPEND input equal to some PRETTY branch's `X` —
+    but `X` never ends in `.json` (excluded above) while every legal `--out` must, so no such
+    input exists. Both exclusions pay off a REAL collision, not paranoia:
+      * case-insensitive matching aliased `meadow.instances.JSON` onto
+        `meadow.instances.json`'s sidecar;
+      * allowing a `.json`-tailed `X` aliased `foo.json.instances.json` onto `foo.json`'s.
+    And an earlier `os.path.splitext` version aliased `meadow.json` straight onto
+    `meadow.instances.json`'s sidecar — the destructive one, since that sidecar is a real
+    carpet's name.
+
+    Note the output ALWAYS ends in `METRICS_SUFFIX`, which `doc_target` refuses as an `--out`.
+    So the sidecar namespace and the exportable-carpet namespace are disjoint: no sidecar
+    write can land on a carpet this tool was ever allowed to write.
+    """
+    parent, name = os.path.split(out_path)
+    if name.endswith(DOC_CONTRACT_SUFFIX):
+        stem = name[: -len(DOC_CONTRACT_SUFFIX)]
+        if stem and not stem.lower().endswith(DOC_SUFFIX):
+            return os.path.join(parent, stem + METRICS_SUFFIX)
+    return os.path.join(parent, name + METRICS_SUFFIX)
 
 # Largest instance-count shortfall a scatter may under-deliver before it counts as BROKEN
 # rather than jitter. `scatter_region` gives up after POISSON_ATTEMPTS_MULT (30x) rejected
@@ -873,7 +980,10 @@ def build_metrics(doc: dict, variant_disk_paths: dict, problems: Sequence[str],
         "tool": "blender/splat_carpet_export.py",
         "schema": doc.get("schema"),
         "frame": doc.get("frame"),
-        "out": os.path.abspath(out_path),
+        # RESOLVED (item 6): the write target is `_resolve_write_target`'d, so reporting a
+        # merely-lexical path made the sidecar's own provenance claim disagree with where the
+        # carpet actually went whenever `--out` reached us through a symlink.
+        "out": os.path.realpath(out_path),
         "region": doc.get("region"),
         "proxy_size": size,
         "variant_count": len(doc.get("variants", [])),
@@ -908,11 +1018,12 @@ def _json_safe(obj: Any) -> Any:
     return obj
 
 
-def write_metrics(metrics: dict, out_dir: str) -> str:
-    """Write `metrics_carpet_export.json` beside the emitted carpet, atomically. Returns
-    the path. Refuses read-only SOURCE roots — including via a symlinked `out_dir`, see
-    `_resolve_write_target`."""
-    path = _resolve_write_target(os.path.join(out_dir or ".", METRICS_NAME))
+def write_metrics(metrics: dict, out_path: str) -> str:
+    """Write `<carpet-stem>.metrics.json` beside the carpet `out_path`, atomically. Returns
+    the sidecar path. Takes the CARPET path (not its directory) because the sidecar's name is
+    derived from it — see `metrics_path_for`. Refuses read-only SOURCE roots, including via a
+    symlinked directory or final component (`_resolve_write_target`)."""
+    path = _resolve_write_target(metrics_path_for(out_path))
     _atomic_write_json(_json_safe(metrics), path)
     return path
 
@@ -928,7 +1039,7 @@ IN_PROGRESS_PROBLEM = (
     "absent. Re-run the export")
 
 
-def _try_write_metrics(metrics: dict, out_dir: str) -> str | None:
+def _try_write_metrics(metrics: dict, out_path: str) -> str | None:
     """Best-effort sidecar write on a FAILING export. NEVER raises — not even the TypeError
     a non-serializable value would otherwise produce (see `_atomic_write_json`): the caller
     is already raising the real diagnosis and must not have it replaced by a confusing
@@ -943,7 +1054,7 @@ def _try_write_metrics(metrics: dict, out_dir: str) -> str | None:
         pair RED-over-carpet, i.e. fail-closed, merely less informative.
     """
     try:
-        return write_metrics(metrics, out_dir)
+        return write_metrics(metrics, out_path)
     except Exception:                       # noqa: BLE001 - "never raises" is the contract
         return None
 
@@ -986,6 +1097,17 @@ def export_instances(instances: Sequence[dict], variants: VariantRegistry,
     carpet is still there too, but it is stale, and calling it "the latest attempt" was the
     technically-true-yet-maximally-misleading half of the older wording.
 
+    THE GUARANTEE IS PER-CARPET, WHICH IS NOW ALSO PER-PROCESS. With one fixed sidecar name
+    per directory it held per-process only: two exports into the same directory shared the
+    sidecar, so B completing inside A's phase-1..phase-3 window left A's carpet beside B's
+    GREEN sidecar (reproduced: `ok:true instance_count=400` next to a 7-instance carpet,
+    both processes exiting 0). The sidecar is named after the carpet by an INJECTIVE
+    derivation (`metrics_path_for`) whose suffix `doc_target` RESERVES, so two exports to
+    different `--out` names can no longer collide on a sidecar — the states above are the
+    complete set for concurrent exports of DIFFERENT carpets too. Two concurrent exports of
+    the SAME carpet still race each other (they are writing the same two files by
+    definition); that is the author's own doing, and both files are individually atomic.
+
     WHY NOT A SINGLE WRITE IN EITHER ORDER — both orders have been shipped and both were
     the same defect with the operands swapped:
       * carpet-then-metrics: a metrics failure left the carpet replaced with the PREVIOUS
@@ -1015,24 +1137,25 @@ def export_instances(instances: Sequence[dict], variants: VariantRegistry,
     problems = validate_doc(doc, variant_disk_paths=disk)
     metrics = build_metrics(doc, disk, problems, proxy_size, out_path,
                             requested_count=requested_count, scatter=scatter)
+    # The RESOLVED carpet path — every sidecar write below is derived from it, so the pair is
+    # named consistently even when `out_path` reached us through a symlink or a relative name.
     target = doc_target(out_path)   # raises on a protected root / non-.json / missing dir
-    out_dir = os.path.dirname(target)
 
     if not metrics["ok"]:
-        _try_write_metrics(metrics, out_dir)        # ok:false — describes THIS attempt
+        _try_write_metrics(metrics, target)         # ok:false — describes THIS attempt
         raise ExportError("carpet export FAILED validation:\n  - "
                           + "\n  - ".join(metrics["problems"]))
 
     # phase 1 — RED first. A failure HERE aborts before the carpet is touched (and it is the
     # BIGGER of the two sidecars, so a size limit trips here, not after the carpet).
-    write_metrics(_failed(metrics, IN_PROGRESS_PROBLEM), out_dir)
+    write_metrics(_failed(metrics, IN_PROGRESS_PROBLEM), target)
     try:
         write_doc(doc, out_path)                    # phase 2 — the carpet
-        write_metrics(metrics, out_dir)             # phase 3 — flip to ok:true, LAST
+        write_metrics(metrics, target)              # phase 3 — flip to ok:true, LAST
     except ExportError as exc:
         # The phase-1 RED sidecar is already on disk, so the pair is fail-closed whatever
         # happens next; enrich it with the real cause if we can.
-        _try_write_metrics(_failed(metrics, f"export write failed: {exc}"), out_dir)
+        _try_write_metrics(_failed(metrics, f"export write failed: {exc}"), target)
         raise
     return metrics
 

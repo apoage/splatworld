@@ -70,6 +70,13 @@ def _write_tiny_asset(path, n):
     return str(path)
 
 
+def _side(out_path) -> Path:
+    """The sidecar the export writes beside the carpet `out_path` — `<stem>.metrics.json`,
+    via the SAME derivation the code uses (`carpet_export_core.metrics_path_for`, pinned by
+    test_carpet_export_core::test_sidecar_is_named_after_the_carpet)."""
+    return Path(core.metrics_path_for(str(out_path)))
+
+
 def _write_header_only_vply(path, n_declared=1_000_000):
     """Valid header, ZERO body bytes — see test_carpet_export_core for the rationale."""
     lines = ["ply", "format binary_little_endian 1.0", f"comment {schema.HEADER_COMMENT}",
@@ -101,8 +108,14 @@ def _run_blender(variants, out, extra=(), godot_project=None):
 def _cleanup_targets(paths):
     """The subset of `paths` that DOES NOT EXIST YET, i.e. the only ones a test may unlink
     afterwards. Call BEFORE the test creates anything: unconditional cleanup of a shared,
-    gitignored directory DELETES a pre-existing file (e.g. a real
-    godot/gs_assets/metrics_carpet_export.json) that this suite never created."""
+    gitignored directory DELETES a pre-existing file that this suite never created.
+
+    Every path this suite touches inside `godot/gs_assets/` is now PID-suffixed — including
+    the metrics sidecar, which follows its carpet's name (`metrics_path_for`) instead of
+    being one fixed name the owner's real exports also use. So the snapshot no longer has to
+    carry a shared name, and the TOCTOU window it used to leave (the owner exporting into
+    gs_assets/ between this snapshot and the `finally`) can no longer reach any file of
+    ours."""
     return [p for p in paths if not p.exists()]
 
 
@@ -150,7 +163,7 @@ def test_headless_export_emits_the_contract_in_blender_frame(tmp_path):
         assert g["seed"] == w["seed"]
         assert g["pos"][2] == pytest.approx(GROUND, abs=1e-6)   # Blender UP is Z
 
-    side = json.loads((tmp_path / core.METRICS_NAME).read_text())
+    side = json.loads(_side(out).read_text())
     assert side["ok"] and side["instance_count"] == COUNT
     assert side["variant_point_counts"] == {"leafy": 5, "grassy": 7}
     assert side["requested_count"] == COUNT and side["placed_count"] == COUNT
@@ -175,7 +188,7 @@ def test_headless_export_never_reads_the_vply_body(tmp_path):
     assert proc.returncode == 0, proc.stderr + proc.stdout
     doc = json.loads(out.read_text())
     assert len(doc["instances"]) == COUNT
-    side = json.loads((tmp_path / core.METRICS_NAME).read_text())
+    side = json.loads(_side(out).read_text())
     assert side["over_budget"] is True          # 8 instances x >=1e6 declared splats
     assert side["variant_point_counts"] == {"huge_a": 1_000_000, "huge_b": 2_000_000}
 
@@ -187,7 +200,12 @@ def test_headless_export_fails_closed_on_a_bad_variant(tmp_path):
     assert proc.returncode != 0
     assert "CARPET_EXPORT_RESULT FAIL" in proc.stdout
     assert not out.exists()
-    assert not (tmp_path / core.METRICS_NAME).exists()
+    assert not _side(out).exists()
+    # `_side(out)` derives its expected sidecar name from the SAME code under test, so on its
+    # own it would still pass if the derivation regressed AND a stray sidecar landed under a
+    # DIFFERENT name. A directory-level sweep catches that: on this fail-closed path nothing
+    # should have been written under tmp_path at all.
+    assert not any(tmp_path.glob("*metrics*.json"))
 
 
 # Every failure mode of the CLI, and the ONE invariant that must hold across all of them:
@@ -278,7 +296,7 @@ def test_min_dist_nan_no_longer_silently_disables_spacing(tmp_path):
 
     # NEW-C: the parameters that shape the scatter are on disk, so a future silent
     # degradation of this class leaves evidence in the artifact.
-    side = json.loads((tmp_path / core.METRICS_NAME).read_text())
+    side = json.loads(_side(out0).read_text())
     assert side["scatter"] == {"seed": 9, "min_dist": 0.0,
                                "yaw_range": [0.0, pytest.approx(2 * math.pi)],
                                "scale_range": [1.0, 1.0]}, side["scatter"]
@@ -342,7 +360,7 @@ def test_headless_export_fails_on_a_saturated_scatter(tmp_path):
     # describe THIS attempt. (It used to be written only on success, so after a failure the
     # last SUCCESSFUL run's `{"ok": true}` stayed on disk and a consumer gating on the
     # sidecar saw green. See test_carpet_export_core::test_a_failed_export_leaves_a_RED_sidecar.)
-    side = json.loads((tmp_path / core.METRICS_NAME).read_text())
+    side = json.loads(_side(out).read_text())
     assert side["ok"] is False and any("shortfall" in p for p in side["problems"]), side
 
 
@@ -359,8 +377,9 @@ def test_emitted_carpet_loads_in_godot_carpet_smoke():
     twice) lands the instance somewhere else and fails.
 
     Writes into the gitignored godot/gs_assets/ and cleans up after itself — but ONLY the
-    files it actually created (see _cleanup_targets: metrics_carpet_export.json is a shared
-    name, and a pre-existing one belongs to the owner, not to this suite).
+    files it actually created (see _cleanup_targets). Every one of them, sidecar included, is
+    PID-suffixed: the sidecar is named after ITS carpet, so it inherits the carpet's per-run
+    name instead of colliding with the owner's real exports on one fixed name.
     """
     GS_ASSETS.mkdir(parents=True, exist_ok=True)
     # PER-RUN fixture names. `godot/gs_assets/` is a SHARED real directory and this test
@@ -377,7 +396,7 @@ def test_emitted_carpet_loads_in_godot_carpet_smoke():
     stem_a, stem_b = "_carpet_gate_%d_a" % os.getpid(), "_carpet_gate_%d_b" % os.getpid()
     disk = [str(GS_ASSETS / f"{stem_a}.vply"), str(GS_ASSETS / f"{stem_b}.vply")]
     out = GS_ASSETS / ("_carpet_gate_%d.instances.json" % os.getpid())
-    metrics = GS_ASSETS / core.METRICS_NAME
+    metrics = _side(out)
     made = _cleanup_targets([out, metrics] + [Path(p) for p in disk])
     try:
         _write_tiny_asset(disk[0], 5)
@@ -591,34 +610,120 @@ def test_carpet_smoke_user_paths_are_ALL_per_process():
     `"user://carpet_smoke_[a-z]` did NOT match `"user://carpet_smoke_%s" % name` (`%` is not
     `[a-z]`), while 2- and 3-process races passed every trial. Checking the whole EXPRESSION
     (the literal plus whatever substitutes into it) makes any fixed name fail here."""
-    src = (GODOT_PROJECT / "relight" / "tools" / "carpet_smoke.gd").read_text()
-    assert "OS.get_process_id()" in src, "carpet_smoke fixtures are not per-process"
+    _assert_every_user_path_is_per_process("tools/carpet_smoke.gd", min_occurrences=3)
 
-    # An independent lens defeated earlier versions of this gate FOUR times. Each hole below
-    # was proven LIVE (the mutant wrote a machine-wide fixed name in `user://` while both the
-    # gate and `carpet_smoke` stayed green), so every narrowing here is paying off a real
-    # bypass, not hypothetical paranoia:
-    #   1. double-quote-only matching — GDScript accepts single quotes, so an ADDED
-    #      `var f := 'user://…'` was invisible while the occurrence count stayed satisfied.
-    #   2. the checked expression ran to END OF LINE, so `… % [name] ; var _u := _pid`
-    #      passed: an unrelated later `_pid` vouched for a fixed literal.
-    #   3. `_pid` INSIDE the literal — `"user://carpet_smoke._pid.%s" % [name]` — because the
-    #      token search ran over raw text including string bodies, so the literal vouched for
-    #      ITSELF. A one-token authoring slip (placeholder written as text).
-    #   4. a placeholder/arg MISMATCH — `"user://carpet_smoke_%s" % [name, _pid]`. Godot
-    #      raises "not all arguments converted" and the result COLLAPSES to the literal
-    #      `user://carpet_smoke_%s`: one shared filename for every scratch path, i.e. worse
-    #      than the original bug, and nothing gates on engine ERROR lines.
-    # Hence: match either quote style AND a single-slash `user:/` (so a split scheme
-    # `"user:/" + "/…"` is seen), bound each expression at `;`, search for the PID token with
-    # string BODIES BLANKED (kills 3), and require the body to carry the `%d` the PID is
-    # formatted with (kills 4). `OS.get_user_data_dir()` is flagged separately because it
-    # reaches the same shared directory without any `user://` literal at all (bypass 3's
-    # sibling — the lens landed a fixed file that way too).
+
+@pytest.mark.parametrize("name", [
+    "meadow.metrics.json",              # the current derived name (glob)
+    "_carpet_gate_9999.metrics.json",
+    # ...and the PRE-RENAME fixed name, which the `*.metrics.json` glob does NOT match. Any
+    # machine that exported before the rename still has this file sitting in gs_assets/, and
+    # while it was un-ignored it dirtied a tree that `precompute/smoke.sh` and the commit gate
+    # both require to be clean. Cheap to keep ignored, so it stays ignored.
+    "metrics_carpet_export.json",
+])
+def test_export_sidecars_are_GITIGNORED(name):
+    """`godot/gs_assets/` is a derived-output directory: every sidecar spelling the exporter
+    has ever written must be ignored, or a routine export makes the tree dirty and blocks the
+    commit gate. Asked of git itself (`check-ignore`), not of a hand-read pattern."""
+    proc = subprocess.run(
+        ["git", "-C", str(REPO), "check-ignore", "-q", "godot/gs_assets/%s" % name],
+        capture_output=True, text=True)
+    assert proc.returncode == 0, (
+        "godot/gs_assets/%s is NOT gitignored (git check-ignore rc=%d) — an export leaves a "
+        "dirty tree:\n%s" % (name, proc.returncode, proc.stderr))
+
+
+def test_carpet_perf_user_paths_are_ALL_per_process():
+    """The SAME gate for `carpet_perf.gd`, which had the same fixed-name fixtures
+    (`user://carpet_perf_tiny_a.vply` / `_tiny_b.vply` / `_tiny.json` / `_hero.json`) that
+    `carpet_smoke.gd` was fixed for — one shared `user://` directory, several launchers (the
+    headless structure gate and the DISPLAY=:0 3b one-shot), so two concurrent runs overwrite
+    each other's fixtures mid-parse and one of them goes spuriously RED.
+
+    Deliberately the identical check, not a weaker restatement: every bypass enumerated in
+    `_assert_every_user_path_is_per_process` was proven live against the other harness and
+    applies verbatim here."""
+    _assert_every_user_path_is_per_process("tools/carpet_perf.gd", min_occurrences=4)
+
+
+def test_splat_studio_user_paths_are_ALL_per_process():
+    """The SAME gate for `splat_studio_smoke.gd`, which had ZERO per-process suffixing at all
+    (no `OS.get_process_id()` anywhere, ~14 fixed `user://` paths) while carrying a gate whose
+    OWN EVIDENCE is a byte-comparison through one of them.
+
+    That makes it worse than an ordinary fixture race, and is why it belongs to this item
+    rather than being cosmetic: `_check_foreign_frame_fail_closed` /
+    `_check_instances_only_fail_closed` prove their refusals by comparing the bytes `save_to`
+    writes before and after a refused load, through fixed `user://_ss_foreign_after.json`.
+    This harness has exactly ONE real launcher (by hand) — THIS test never subprocesses it, it
+    only reads it as TEXT (see `_assert_every_user_path_is_per_process` below) — but one
+    launcher run concurrently with itself collides on a fixed name exactly as two different
+    launchers would: a concurrent clean run could leave its own bytes where a mutant run reads
+    them, and the item-1 mutation proof would go GREEN with the destroy live. A gate's
+    fixtures must be per-process or the gate is not evidence.
+
+    Identical check, not a weaker restatement — all four live bypasses in
+    `_assert_every_user_path_is_per_process` apply verbatim."""
+    _assert_every_user_path_is_per_process("tools/splat_studio_smoke.gd", min_occurrences=5)
+
+
+def test_splat_studio_product_user_paths_are_ALL_per_process():
+    """G1 (round-2 hardening): the per-process gate above covers the TEST harness
+    (`relight/tools/splat_studio_smoke.gd`) but not the PRODUCT code it drives.
+    `godot/relight/splat_studio.gd::_rebuild` funnels every commit through a scratch autosave
+    under `user://`, and that path was fixed-name — invisible to the tools/-only gate above,
+    and the reason concurrent `splat_studio_smoke.gd` runs failed 1/6, 5/10, 2/3 with
+    `[carpet] user://splat_studio_autosave.json: not a JSON object` (another process's partial
+    write), landing INSIDE the very refusal gates item 1 added. Same predicate, same helper,
+    just pointed at product code instead of a tools/ harness — `_assert_every_user_path_is_per_process`
+    takes a path relative to `relight/` for exactly this reason."""
+    _assert_every_user_path_is_per_process("splat_studio.gd", min_occurrences=1)
+
+
+def _assert_every_user_path_is_per_process(rel_path, min_occurrences):
+    """Every `user://` path in `relight/<rel_path>` must carry the PID.
+
+    An independent lens defeated earlier versions of this gate FOUR times. Each hole below
+    was proven LIVE (the mutant wrote a machine-wide fixed name in `user://` while both the
+    gate and the harness stayed green), so every narrowing here is paying off a real bypass,
+    not hypothetical paranoia:
+      1. double-quote-only matching — GDScript accepts single quotes, so an ADDED
+         `var f := 'user://…'` was invisible while the occurrence count stayed satisfied.
+      2. the checked expression ran to END OF LINE, so `… % [name] ; var _u := _pid`
+         passed: an unrelated later `_pid` vouched for a fixed literal.
+      3. `_pid` INSIDE the literal — `"user://carpet_smoke._pid.%s" % [name]` — because the
+         token search ran over raw text including string bodies, so the literal vouched for
+         ITSELF. A one-token authoring slip (placeholder written as text).
+      4. a placeholder/arg MISMATCH — `"user://carpet_smoke_%s" % [name, _pid]`. Godot
+         raises "not all arguments converted" and the result COLLAPSES to the literal
+         `user://carpet_smoke_%s`: one shared filename for every scratch path, i.e. worse
+         than the original bug, and nothing gates on engine ERROR lines.
+    Hence: match either quote style AND a single-slash `user:/` (so a split scheme
+    `"user:/" + "/…"` is seen), bound each expression at `;`, search for the PID token with
+    string BODIES BLANKED (kills 3), and require the body to carry the `%d` the PID is
+    formatted with (kills 4). `OS.get_user_data_dir()` is flagged separately because it
+    reaches the same shared directory without any `user://` literal at all (bypass 3's
+    sibling — the lens landed a fixed file that way too).
+
+    KNOWN, undefeated bypass (documented, not fixed — same class as #3, cheap to describe,
+    not cheap to close without rewriting this into a real expression evaluator): a literal
+    split ACROSS a concatenation, e.g. `"user:" + "//ss_fixed.json"` or
+    `"us" + "er://ss_fixed.json"`. The anchor regex `['"]user:/` never matches either half, so
+    a machine-wide fixed name hidden behind string concatenation walks straight through. This
+    is inherited by all three harnesses this helper gates (and now the product-code call for
+    `splat_studio.gd`); closing it for real needs the regex to reason about adjacent-literal
+    `+` concatenation generally, which is architecture this hardening pass deliberately did not
+    take on."""
+    src = (GODOT_PROJECT / "relight" / rel_path).read_text()
+    gd_name = rel_path
+    assert "OS.get_process_id()" in src, "%s fixtures are not per-process" % gd_name
+
+    # See this helper's docstring for why each narrowing below exists (four live bypasses).
     code = _gd_code_lines(src)
     assert not any("get_user_data_dir" in ln for ln in code), (
-        "carpet_smoke reaches the shared user data dir without a user:// literal — "
-        "route scratch paths through _scratch_json so they carry the PID")
+        "%s reaches the shared user data dir without a user:// literal — every scratch path "
+        "must be a user:// literal carrying the PID" % gd_name)
 
     occurrences = []
     for line in code:
@@ -629,12 +734,123 @@ def test_carpet_smoke_user_paths_are_ALL_per_process():
     for line, expr in occurrences:
         outside = _blank_gd_string_bodies(expr)   # PID token must live OUTSIDE the literal
         assert re.search(r"\b_pid\b", outside) or "OS.get_process_id()" in outside, (
-            "fixed-name user:// path — concurrent runs would collide: %s" % line.strip())
+            "%s: fixed-name user:// path — concurrent runs would collide: %s"
+            % (gd_name, line.strip()))
         assert "%d" in expr, (
-            "user:// path does not format the integer PID with %%d, so the PID is not "
-            "actually substituted into it: %s" % line.strip())
-    assert len(occurrences) >= 3, (
-        "expected 3+ user:// scratch paths to check, walked %d" % len(occurrences))
+            "%s: user:// path does not format the integer PID with %%d, so the PID is not "
+            "actually substituted into it: %s" % (gd_name, line.strip()))
+    assert len(occurrences) >= min_occurrences, (
+        "%s: expected %d+ user:// scratch paths to check, walked %d"
+        % (gd_name, min_occurrences, len(occurrences)))
+
+
+@needs_godot
+def test_empty_carpet_load_LOGS_a_warning():
+    """`instances: []` stays LOADABLE (it is a meaningful "clear the carpet" state) but it
+    OVERWRITES the single global RelightPass material buffer with nothing, so every material
+    the scene had bound goes away, and it used to happen with NO diagnostic at all
+    (`_material_count` 5 -> 0, ok:true, silence).
+
+    Two halves, both needed:
+      * the warning FIRES for a doc that is actually loaded;
+      * it does NOT fire for an empty-instances doc that is then REFUSED (here by a duplicate
+        variant id). The warning asserts that the load CLEARED the material buffer; while it
+        was emitted at the `instances` type check — before the dup-id refusal could return —
+        it claimed a clearing that never happened, about an innocent document.
+
+    The behavioural half (loads ok, 0 nodes, buffer cleared / refused) is asserted inside
+    `carpet_smoke.gd::_test_empty_instances`; the WARNING is asserted HERE because GDScript
+    cannot observe its own `push_warning`. Non-vacuous: dropping the `push_warning` from
+    carpet_loader.gd leaves carpet_smoke PASS and turns only this test RED, and moving it back
+    above the dup-id refusal turns the second half RED on its own."""
+    proc = subprocess.run(
+        [str(GODOT), "--path", str(GODOT_PROJECT), "--headless",
+         "--script", "res://relight/tools/carpet_smoke.gd"],
+        capture_output=True, text=True, timeout=900)
+    assert "CARPET_SMOKE_RESULT PASS" in proc.stdout, proc.stdout[-4000:] + proc.stderr[-4000:]
+    # Godot routes push_warning to stderr; require the WARNING level too, so a mere `print`
+    # (which no log scraper would flag) does not satisfy this.
+    warned = [ln for ln in proc.stderr.splitlines()
+              if "WARNING:" in ln and "'instances' is EMPTY" in ln]
+    assert warned, (
+        "loading a zero-instance carpet emitted no WARNING — it silently cleared the global "
+        "material buffer:\n%s" % proc.stderr[-4000:])
+    assert "CLEARS" in warned[0], "the warning does not say what it did: %s" % warned[0]
+    # ...and the REFUSED empty doc (`emptyrefused` scratch path) must not be warned about:
+    # nothing was cleared, so the warning would be false.
+    liars = [ln for ln in warned if "emptyrefused" in ln]
+    assert not liars, (
+        "the empty-instances warning fired for a doc that was REFUSED, claiming it CLEARED "
+        "the material buffer when nothing was loaded:\n%s" % "\n".join(liars))
+    # ...while the accepted one IS named, so the check above cannot pass vacuously.
+    assert any("emptyinstances" in ln for ln in warned), (
+        "no warning names the ACCEPTED empty carpet — the refusal check would be vacuous:\n%s"
+        % "\n".join(warned))
+
+
+@needs_godot
+def test_splat_studio_absent_instances_logs_a_warning():
+    """G2 (round-2 hardening): a doc with NO `studio` block and NO `instances` key at all
+    (distinct from `instances: null` / `instances: {}`, which `open_doc`'s integrity check
+    correctly refuses) passes the header + integrity checks HONESTLY — an empty replay matches
+    the defaulted-empty `instances` — so `SplatStudio.load_from` does not refuse it. But
+    adopting it CLEARS whatever session was live (ops/children -> 0), and used to do so in
+    total silence.
+
+    The behavioral half (accepted, session cleared) is asserted inside
+    `splat_studio_smoke.gd::_check_absent_instances_clears_session`; the WARNING itself is
+    asserted HERE because GDScript cannot observe its own `push_warning` (same split as
+    `test_empty_carpet_load_LOGS_a_warning` above). Non-vacuous: dropping the `push_warning`
+    from `splat_studio.gd::load_from` leaves `splat_studio_smoke` PASS and turns only this
+    test RED."""
+    proc = subprocess.run(
+        [str(GODOT), "--path", str(GODOT_PROJECT), "--headless",
+         "--script", "res://relight/tools/splat_studio_smoke.gd"],
+        capture_output=True, text=True, timeout=900)
+    assert "SPLAT_STUDIO_RESULT PASS" in proc.stdout, proc.stdout[-4000:] + proc.stderr[-4000:]
+    warned = [ln for ln in proc.stderr.splitlines()
+              if "WARNING:" in ln and "no editable strokes" in ln]
+    assert warned, (
+        "loading a doc with an absent `instances` key emitted no WARNING — it silently "
+        "cleared the live session:\n%s" % proc.stderr[-4000:])
+    assert "CLEARS" in warned[0], "the warning does not say what it did: %s" % warned[0]
+    # Named, so this cannot pass on a warning meant for some other check.
+    assert any("absent_instances" in ln for ln in warned), (
+        "no warning names the absent-instances doc — the check would be vacuous:\n%s"
+        % "\n".join(warned))
+
+
+@needs_godot
+def test_splat_studio_drifted_instances_logs_a_warning():
+    """Round-3 fix: a doc THIS EDITOR authored (a real, replayable `studio` block) whose saved
+    `instances[]` was hand-nudged afterward (`instances[0].pos` moved) must LOAD — not be
+    refused — because the replay is real and nothing is dropped. A prior cut of `load_from`
+    refused on ANY `integrity == false`, which could not distinguish this from the actual
+    destroy condition (an empty replay against a non-empty `instances[]`, still refused —
+    see `_check_instances_only_fail_closed`'s items (a)-(d)) and made every previously-saved
+    studio doc unopenable the day the op replay changed.
+
+    The behavioral half (loads OK, ops/children restored from the replay) is asserted inside
+    `splat_studio_smoke.gd::_check_drifted_studio_doc_loads_and_warns`; the WARNING itself is
+    asserted HERE because GDScript cannot observe its own `push_warning` (same split as the
+    absent-instances test above). Non-vacuous: dropping the `push_warning` from
+    `splat_studio.gd::load_from`'s drift branch leaves `splat_studio_smoke` PASS and turns
+    only this test RED."""
+    proc = subprocess.run(
+        [str(GODOT), "--path", str(GODOT_PROJECT), "--headless",
+         "--script", "res://relight/tools/splat_studio_smoke.gd"],
+        capture_output=True, text=True, timeout=900)
+    assert "SPLAT_STUDIO_RESULT PASS" in proc.stdout, proc.stdout[-4000:] + proc.stderr[-4000:]
+    warned = [ln for ln in proc.stderr.splitlines()
+              if "WARNING:" in ln and "disagrees with the replayed" in ln]
+    assert warned, (
+        "loading a doc with a hand-nudged instances[] (but a real, replayable studio block) "
+        "emitted no WARNING:\n%s" % proc.stderr[-4000:])
+    assert "REPLACED" in warned[0], "the warning does not say what will happen to the hand-edit: %s" % warned[0]
+    # Named, so this cannot pass on a warning meant for some other check (e.g. absent-instances).
+    assert any("drifted_studio" in ln for ln in warned), (
+        "no warning names the drifted-studio doc — the check would be vacuous:\n%s"
+        % "\n".join(warned))
 
 
 @needs_godot
@@ -705,11 +921,11 @@ def test_cli_sidecar_is_strictly_parseable_json(tmp_path):
     def _reject(name):
         raise AssertionError("non-finite JSON literal %r in the sidecar" % name)
 
-    for path in (tmp_path / core.METRICS_NAME, out):
+    for path in (_side(out), out):
         raw = path.read_text()
         assert "NaN" not in raw and "Infinity" not in raw, (path.name, raw[:400])
         json.loads(raw, parse_constant=_reject)
-    assert json.loads((tmp_path / core.METRICS_NAME).read_text())["proxy_size"] == 1.25
+    assert json.loads(_side(out).read_text())["proxy_size"] == 1.25
 
 
 def test_expected_conversion_matches_the_loader_docstring():

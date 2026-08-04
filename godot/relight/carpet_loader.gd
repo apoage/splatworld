@@ -16,11 +16,33 @@ class_name CarpetLoader
 # the contract structurally cannot express them). `seed` is reserved for M5 wind phase
 # and ignored here.
 #
+# ─── STRICTNESS: `yaw`/`scale` are REQUIRED, variant ids are UNIQUE ──────────────────
+# The two producers (Splat Studio via scatter_core.build_doc, and blender/
+# splat_carpet_export.py via carpet_export_core.validate_doc) both REFUSE to emit a doc
+# missing `yaw`/`scale` or carrying duplicate variant ids. The loader used to accept both,
+# which made it strictly more permissive than every writer — and each gap was a
+# silent-wrong-data path, not a convenience:
+#   * a missing `yaw`/`scale` was defaulted (0 / 1.0), so a hand-edited carpet whose author
+#     dropped a key rendered a DIFFERENT layout with ok:true and no diagnostic;
+#   * duplicate `variants[]` ids resolved last-write-wins, so the doc rendered the WRONG
+#     variant's splats for that id (reproduced: `leafy` got `grassy`'s data) — and there is
+#     no legitimate use for two paths under one id.
+# Both are now loud refusals (the doc is a contract; an author editing JSON by hand gets
+# told which key is missing rather than a silently different carpet). `instances: []` stays
+# LOADABLE — it is a meaningful "clear the carpet" state, and Splat Studio's own autosave
+# emits one when an op list expands to zero instances — but it CLEARS the global relight
+# material buffer, so it logs a warning rather than passing unremarked.
+#
+# BOTH FRAMES ARE HELD TO THIS, equally: strictness is about the CONTRACT's fields, so it is
+# frame-independent, and it applies to producer-emitted and hand-authored docs alike.
+#
 # ─── FRAME: the ONE Blender(Z-up) → Godot(Y-up) conversion (task 6) ──────────────────
 # `frame` names the coordinate frame of every TRS in the doc. Two are accepted:
-#   "godot"       — already Godot convention (Y-up, −Z forward). NO conversion is applied;
-#                   this path is behaviour-identical to task 1 (Splat Studio, carpet_perf,
-#                   every hand-authored carpet).
+#   "godot"       — already Godot convention (Y-up, −Z forward). NO conversion is applied,
+#                   which is the ONLY sense in which this path is unchanged from task 1
+#                   (Splat Studio, carpet_perf, hand-authored carpets): the STRICTNESS block
+#                   above tightened what BOTH frames accept, so a task-1-era doc missing
+#                   `yaw`/`scale` is refused here too.
 #   "blender_zup" — raw Blender world TRS (Z-up, −Y forward) as emitted by
 #                   blender/splat_carpet_export.py. Converted HERE, exactly once.
 #
@@ -153,12 +175,18 @@ static func load_carpet(json_path: String, parent: Node) -> Dictionary:
 
 	# Map declared variant id -> path (no loading yet; resources load lazily on first
 	# instance reference in the validation pass, so an unreferenced declared variant never
-	# triggers a multi-million-splat parse).
+	# triggers a multi-million-splat parse). Duplicate ids are REFUSED, not resolved
+	# last-write-wins: two paths under one id renders the WRONG variant's splats.
 	var variant_path := {}          # id -> path
 	for v in variants:
 		if not (v is Dictionary) or not v.has("id") or not v.has("path"):
 			return _err("%s: variant entry missing 'id'/'path'" % json_path)
-		variant_path[String(v["id"])] = String(v["path"])
+		var decl_id := String(v["id"])
+		if variant_path.has(decl_id):
+			return _err(("%s: duplicate variant id '%s' — each id must map to exactly ONE "
+					+ "path (a second entry used to win silently, rendering the wrong "
+					+ "variant's splats for every instance of that id)") % [json_path, decl_id])
+		variant_path[decl_id] = String(v["path"])
 
 	# ---- VALIDATION PASS: resolve + validate EVERY instance. No add_child, no
 	# RelightPass mutation. Builds an in-memory spawn plan + first-seen unique list. ----
@@ -186,15 +214,26 @@ static func load_carpet(json_path: String, parent: Node) -> Dictionary:
 		var origin = _to_vec3(inst.get("pos", null))
 		if origin == null:
 			return _err("%s: instance (variant '%s') has bad 'pos' (need 3 finite numbers)" % [json_path, vid])
+		# yaw/scale are REQUIRED (see the STRICTNESS block in the header): a defaulted 0 / 1.0
+		# renders a silently DIFFERENT layout from the one the author wrote. Presence is
+		# checked before the type so the message names the actual fault.
+		if not inst.has("yaw"):
+			return _err(("%s: instance (variant '%s') has no 'yaw' — the contract requires it "
+					+ "explicitly (it used to default to 0, silently changing the layout)")
+					% [json_path, vid])
+		if not inst.has("scale"):
+			return _err(("%s: instance (variant '%s') has no 'scale' — the contract requires it "
+					+ "explicitly (it used to default to 1.0, silently changing the layout)")
+					% [json_path, vid])
 		# yaw/scale MUST be JSON numbers — raw float() would throw on an array/object and
 		# silently coerce a string/bool ("foo"->0, true->1). Reject non-numbers cleanly.
-		var yaw_n = _as_number(inst.get("yaw", 0.0))
+		var yaw_n = _as_number(inst["yaw"])
 		if yaw_n == null:
 			return _err("%s: instance (variant '%s') 'yaw' is not a number" % [json_path, vid])
 		var yaw: float = yaw_n
 		if not is_finite(yaw):
 			return _err("%s: instance (variant '%s') has non-finite 'yaw'" % [json_path, vid])
-		var scale_n = _as_number(inst.get("scale", 1.0))
+		var scale_n = _as_number(inst["scale"])
 		if scale_n == null:
 			return _err("%s: instance (variant '%s') 'scale' is not a number" % [json_path, vid])
 		var scale: float = scale_n
@@ -219,6 +258,21 @@ static func load_carpet(json_path: String, parent: Node) -> Dictionary:
 		plan.append({"res": res, "origin": origin, "yaw": yaw, "scale": scale, "vid": vid})
 
 	# ---- SPAWN PASS: every instance validated, so this cannot fail partway. ----
+	# A zero-instance carpet is LOADABLE (see the STRICTNESS block) but it OVERWRITES the
+	# single global RelightPass material buffer with nothing, so every previously bound
+	# material goes away. Warned HERE, not at the `instances` type check: up there the doc
+	# could still be REFUSED below (a duplicate variant id), and the warning would then have
+	# claimed a clearing that never happened. Past this line the load is committed.
+	#
+	# Provenance is deliberately NOT asserted. An earlier wording said "both producers refuse
+	# to emit a zero-instance carpet, so this doc was hand-authored" — false: Splat Studio's
+	# own autosave emits one whenever a committed op list expands to zero instances
+	# (commit_fill -> _rebuild -> build_doc -> load_carpet), which is a normal editing state.
+	if (instances as Array).is_empty():
+		push_warning(("[carpet] %s: 'instances' is EMPTY — loading it CLEARS the global "
+				+ "RelightPass material buffer, so every material bound by a previous carpet "
+				+ "goes away") % json_path)
+
 	var nodes: Array = []
 	var node_variant: Array = []
 	for e in plan:

@@ -89,6 +89,13 @@ def _doc(tmp_path, count=10, seed=7, n_variants=2):
     return core.build_doc(core.FRAME_BLENDER, reg, insts, region), reg
 
 
+def _side(out_path) -> Path:
+    """The sidecar `out_path`'s export writes — `<carpet-stem>.metrics.json` beside it. Every
+    assertion below goes through the SAME derivation the code uses, so the name lives in one
+    place; the derivation ITSELF is pinned by test_sidecar_is_named_after_the_carpet."""
+    return Path(core.metrics_path_for(str(out_path)))
+
+
 def _header_only_vply(path, version, prop_names):
     """A header-only `.vply` declaring an ARBITRARY schema version + property list, so the
     emitter's mirror-the-loader checks can be exercised without a body."""
@@ -297,6 +304,14 @@ def test_godot_res_path_mapping(tmp_path):
     (lambda d: d["instances"][3].__setitem__("pos", [float("inf"), 1.0, 2.0]), "'pos'"),
     (lambda d: d["instances"][3].__setitem__("yaw", "0.5"), "'yaw'"),
     (lambda d: d["instances"][3].__setitem__("yaw", float("nan")), "'yaw'"),
+    # ABSENT yaw / scale, the asymmetry that let this validator bless a doc the loader
+    # refuses: it used to read them with a default (0.0 / 1.0), return [], and let the
+    # export flip its sidecar GREEN and print PASS for a carpet `load_carpet` then rejected.
+    (lambda d: d["instances"][3].pop("yaw"), "no 'yaw'"),
+    (lambda d: d["instances"][3].pop("scale"), "no 'scale'"),
+    # ...and the exact reproduced shape: ONE instance carrying NEITHER key returned [].
+    (lambda d: (d["instances"][3].pop("yaw"), d["instances"][3].pop("scale")), "no 'yaw'"),
+    (lambda d: (d["instances"][3].pop("yaw"), d["instances"][3].pop("scale")), "no 'scale'"),
     (lambda d: d["instances"][3].__setitem__("scale", 0.0), "must be > 0"),
     (lambda d: d["instances"][3].__setitem__("scale", -1.0), "must be > 0"),
     (lambda d: d["instances"][3].__setitem__("scale", [1.0, 1.0, 1.0]), "'scale'"),
@@ -469,8 +484,8 @@ def test_write_refuses_a_RELATIVE_out_inside_a_protected_root(tmp_path, monkeypa
         core.write_doc({"schema": core.SCHEMA}, "probe.instances.json")
     assert not (src_root / "probe.instances.json").exists(), "wrote into a SOURCE root"
     with pytest.raises(core.ExportError, match="read-only SOURCE"):
-        core.write_metrics({"ok": True}, ".")
-    assert not (src_root / core.METRICS_NAME).exists()
+        core.write_metrics({"ok": True}, "probe.instances.json")
+    assert not _side(src_root / "probe.instances.json").exists()
 
     # and the whole export path refuses, leaving nothing behind
     disk = _write_tiny_asset(tmp_path / "v.vply", n=4)
@@ -523,10 +538,10 @@ def test_write_refuses_a_SYMLINK_into_a_protected_root(tmp_path):
         core.write_doc({"schema": core.SCHEMA}, str(tmp_path / "sneaky_file.json"))
     assert victim.read_text() == "ORIGINAL SOURCE DATA", "clobbered SOURCE data"
 
-    # write_metrics takes a DIRECTORY and must resolve it the same way
+    # write_metrics derives its target from the CARPET path and must resolve it the same way
     with pytest.raises(core.ExportError, match="read-only SOURCE"):
-        core.write_metrics({"ok": True}, str(tmp_path / "sneaky_dir"))
-    assert not (src_root / core.METRICS_NAME).exists()
+        core.write_metrics({"ok": True}, str(tmp_path / "sneaky_dir" / "c.instances.json"))
+    assert not _side(src_root / "c.instances.json").exists()
 
     # and the whole export path refuses through the symlink, leaving the root untouched
     disk = _write_tiny_asset(tmp_path / "v.vply", n=4)
@@ -566,7 +581,7 @@ def test_write_refuses_a_NAMED_protected_root_that_SYMLINKS_OUT(tmp_path):
     assert list(elsewhere.iterdir()) == [], "wrote through a symlinked-OUT SOURCE root"
 
     with pytest.raises(core.ExportError, match="read-only SOURCE"):
-        core.write_metrics({"ok": True}, str(tmp_path / "datasets"))
+        core.write_metrics({"ok": True}, str(named))
     assert list(elsewhere.iterdir()) == []
 
     disk = _write_tiny_asset(tmp_path / "v.vply", n=4)
@@ -588,7 +603,7 @@ def test_write_guard_does_not_OVER_refuse_legitimate_destinations(tmp_path, monk
         d.mkdir(parents=True)
         core.write_doc({"schema": core.SCHEMA}, str(d / "c.instances.json"))
         assert (d / "c.instances.json").exists(), rel
-        assert core.write_metrics({"ok": True}, str(d)), rel
+        assert core.write_metrics({"ok": True}, str(d / "c.instances.json")), rel
 
     # a FILE named `datasets.json` is not a `datasets/` directory
     out = tmp_path / "out"
@@ -637,7 +652,8 @@ def test_a_NON_SERIALIZABLE_value_raises_ExportError_and_leaks_no_temp(tmp_path)
     # write_doc directly, and the "never raises" helper
     with pytest.raises(core.ExportError, match="write failed"):
         core.write_doc({"schema": core.SCHEMA, "x": object()}, str(tmp_path / "d.json"))
-    assert core._try_write_metrics({"ok": True, "x": object()}, str(tmp_path)) is None
+    assert core._try_write_metrics({"ok": True, "x": object()},
+                                   str(tmp_path / "d.instances.json")) is None
     assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".")] == [], "temp left"
 
 
@@ -656,7 +672,7 @@ def test_symlink_guard_does_not_OVER_refuse(tmp_path):
         d.mkdir(parents=True)
         core.write_doc({"schema": core.SCHEMA}, str(d / "c.instances.json"))
         assert (d / "c.instances.json").exists(), rel
-        assert core.write_metrics({"ok": True}, str(d))
+        assert core.write_metrics({"ok": True}, str(d / "c.instances.json"))
 
 
 def test_out_must_be_json_and_cannot_truncate_an_asset(tmp_path):
@@ -693,7 +709,7 @@ def test_non_finite_proxy_size_is_a_problem_and_never_reaches_the_json(tmp_path)
         assert any("proxy_size" in p for p in m["problems"]), (bad, m["problems"])
         assert m["proxy_size"] is None, bad          # None, not NaN: valid JSON
         # the sidecar it produces must be strictly parseable (no NaN/Infinity literals)
-        raw = Path(core.write_metrics(m, str(tmp_path))).read_text()
+        raw = Path(core.write_metrics(m, out)).read_text()
         assert "NaN" not in raw and "Infinity" not in raw, raw
         json.loads(raw, parse_constant=_reject_constant)
 
@@ -733,7 +749,7 @@ def test_a_failed_export_leaves_a_RED_sidecar(tmp_path):
     doc, reg = _doc(tmp_path, count=4, seed=8)
     out = tmp_path / "carpet.instances.json"
     core.export_instances(doc["instances"], reg, str(out), region=doc["region"])
-    green = json.loads((tmp_path / core.METRICS_NAME).read_text())
+    green = json.loads(_side(out).read_text())
     assert green["ok"] is True
 
     bad = [dict(i) for i in doc["instances"]]
@@ -741,7 +757,7 @@ def test_a_failed_export_leaves_a_RED_sidecar(tmp_path):
     with pytest.raises(core.ExportError, match="FAILED validation"):
         core.export_instances(bad, reg, str(out), region=doc["region"])
 
-    side = json.loads((tmp_path / core.METRICS_NAME).read_text())
+    side = json.loads(_side(out).read_text())
     assert side["ok"] is False, "sidecar is still GREEN after a failed export"
     assert side != green, "sidecar still describes the PREVIOUS successful attempt"
     assert any("scale" in p for p in side["problems"]), side["problems"]
@@ -758,13 +774,150 @@ def test_a_failed_metrics_write_does_not_replace_the_carpet(tmp_path):
     doc, reg = _doc(tmp_path, count=4, seed=9)
     out = tmp_path / "carpet.instances.json"
     out.write_text('{"PREVIOUS_CARPET": true}')
-    (tmp_path / core.METRICS_NAME).mkdir()          # unwritable: it is a DIRECTORY
+    _side(out).mkdir()          # unwritable: it is a DIRECTORY
 
     with pytest.raises(core.ExportError):
         core.export_instances(doc["instances"], reg, str(out), region=doc["region"])
     assert json.loads(out.read_text()) == {"PREVIOUS_CARPET": True}, \
         "a failed export replaced the previous carpet"
     assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".")] == [], "temp left"
+
+
+def test_sidecar_is_named_after_the_carpet(tmp_path):
+    """The sidecar name TRACKS the carpet stem — the derivation itself, pinned in one place
+    (`_side` routes every other assertion in this file through it).
+
+    It used to be one fixed name per DIRECTORY, which is what made all of the aliasing and
+    concurrency defects below possible in the first place."""
+    assert core.METRICS_SUFFIX == ".metrics.json"
+    for out, want in (
+            # the canonical contract tail gets the PRETTY pairing...
+            ("/x/meadow.instances.json", "/x/meadow.metrics.json"),
+            ("/x/a.b.instances.json", "/x/a.b.metrics.json"),
+            ("meadow.instances.json", "meadow.metrics.json"),      # bare relative
+            # ...every other legal spelling APPENDS to the full name, which is what keeps
+            # the derivation injective (see the pairs asserted distinct below).
+            ("/x/meadow.json", "/x/meadow.json.metrics.json"),
+            ("/x/SHOUTY.JSON", "/x/SHOUTY.JSON.metrics.json"),     # --out only needs `.json`
+            ("/x/meadow.instances.JSON", "/x/meadow.instances.JSON.metrics.json"),
+            ("/x/foo.json.instances.json", "/x/foo.json.instances.json.metrics.json"),
+            ("/x/.instances.json", "/x/.instances.json.metrics.json")):   # no stem
+        assert core.metrics_path_for(out) == want, out
+    # It is never the carpet itself, whatever the carpet is called.
+    for out in ("/x/meadow.instances.json", "/x/meadow.metrics.json", "/x/c.json"):
+        assert core.metrics_path_for(out) != out, out
+
+    # ...and end to end: the emitted pair really is <stem>.instances.json + <stem>.metrics.json
+    doc, reg = _doc(tmp_path, count=4, seed=5)
+    out = tmp_path / "meadow.instances.json"
+    core.export_instances(doc["instances"], reg, str(out), region=doc["region"])
+    assert sorted(p.name for p in tmp_path.iterdir() if p.suffix == ".json") == [
+        "meadow.instances.json", "meadow.metrics.json"]
+
+
+# Every legal `--out` spelling of ONE carpet name — legal meaning `doc_target` accepts it
+# (`.json` tail, case-insensitive, not the reserved sidecar suffix). They must map to
+# DISTINCT sidecars, or the sidecar stops identifying its carpet.
+_LEGAL_SPELLINGS = [
+    "meadow.instances.json",
+    "meadow.json",
+    "meadow.instances.JSON",
+    "meadow.JSON",
+    "MEADOW.instances.json",
+    "meadow.json.instances.json",
+    "meadow.instances.instances.json",
+    "meadow.metrics.instances.json",
+    ".instances.json",
+    "instances.json",
+]
+
+
+def test_the_sidecar_derivation_is_INJECTIVE(tmp_path):
+    """No two legal `--out` names may share a sidecar — the property the rename was FOR.
+
+    The first version of the rename was not injective and the collisions were destructive,
+    because a derived sidecar is a real filename: `os.path.splitext` sent BOTH
+    `meadow.instances.json` and `meadow.json` to `meadow.metrics.json`, so with a real carpet
+    at `meadow.metrics.json` an unrelated `--out meadow.json` export resolved its sidecar
+    onto that carpet and destroyed it at exit 0 / PASS. Case folding aliased
+    `meadow.instances.JSON` onto the same file again.
+
+    Non-vacuous: the spellings differ only in the parts the derivation is tempted to throw
+    away (the `.instances` tail, the extension, its case), which is exactly where a
+    stem-stripping implementation collapses them."""
+    seen: dict = {}
+    for name in _LEGAL_SPELLINGS:
+        side = core.metrics_path_for(name)
+        assert side != name, name
+        assert side.endswith(core.METRICS_SUFFIX), side
+        assert side not in seen, (
+            "'%s' and '%s' share the sidecar '%s' — an export of one would overwrite the "
+            "other's" % (seen.get(side), name, side))
+        seen[side] = name
+    assert len(seen) == len(_LEGAL_SPELLINGS)
+
+    # ...and the derivation is what the EXPORT actually uses: every spelling above, exported
+    # into ONE directory, leaves one sidecar each and never touches another carpet.
+    doc, reg = _doc(tmp_path, count=4, seed=5)
+    for name in _LEGAL_SPELLINGS:
+        core.export_instances(doc["instances"], reg, str(tmp_path / name),
+                              region=doc["region"])
+    for name in _LEGAL_SPELLINGS:
+        assert json.loads((tmp_path / name).read_text())["schema"] == core.SCHEMA, name
+        assert json.loads(_side(tmp_path / name).read_text())["ok"] is True, name
+    assert {p.name for p in tmp_path.iterdir()
+            if p.name.lower().endswith(".json")} == (
+        set(_LEGAL_SPELLINGS)
+        | {_side(tmp_path / n).name for n in _LEGAL_SPELLINGS}), \
+        "an export of one spelling landed on another spelling's file"
+
+
+@pytest.mark.parametrize("a_name,b_name", [
+    ("meadow.instances.json", "verge.instances.json"),      # distinct stems
+    # ...and the pairs the FIRST version of the rename COLLAPSED onto one sidecar:
+    # `os.path.splitext` sent `meadow.json` and `meadow.instances.JSON` to
+    # `meadow.metrics.json` too, so exporting either overwrote `meadow.instances.json`'s
+    # sidecar — and, with a real carpet at that name, the carpet.
+    ("meadow.instances.json", "meadow.json"),
+    ("meadow.instances.json", "meadow.instances.JSON"),
+])
+def test_TWO_carpets_in_ONE_directory_get_TWO_distinct_sidecars(tmp_path, a_name, b_name):
+    """THE structural fix (item 10). One fixed sidecar name per directory meant two carpets
+    exported side by side SHARED a sidecar that described only the newest — and, concurrently
+    (process A stalled inside its two-phase window, B completing inside the stall), left
+    `ok:true instance_count=400` beside a 7-instance carpet with both processes exiting 0.
+    That is verbatim the state test_a_FILE_SIZE_LIMIT_… asserts is a violation: the two-phase
+    guarantee held per-process but not across two same-directory exports.
+
+    Non-vacuous by construction: the two carpets have DIFFERENT instance counts, so a shared
+    sidecar cannot describe both. Each sidecar must describe ITS OWN carpet — and keep doing
+    so after the other carpet is re-exported (the "described only the newest" failure)."""
+    disk = [_write_tiny_asset(tmp_path / "v.vply", n=5)]
+    reg = core.collect_variants(disk, None)
+    region = core.make_region((-8.0, -8.0), (8.0, 8.0))
+    a_out, b_out = tmp_path / a_name, tmp_path / b_name
+    a_insts = core.scatter_region(region, reg.ids(), 4, 1)
+    b_insts = core.scatter_region(region, reg.ids(), 9, 2)
+
+    core.export_instances(a_insts, reg, str(a_out), region=region, requested_count=4)
+    core.export_instances(b_insts, reg, str(b_out), region=region, requested_count=9)
+
+    a_side, b_side = _side(a_out), _side(b_out)
+    assert a_side != b_side, "two carpets in one directory still share one sidecar"
+    assert {p.name for p in tmp_path.iterdir()
+            if p.name.lower().endswith(".json")} == {
+        a_out.name, b_out.name, a_side.name, b_side.name}
+
+    for out, side, n in ((a_out, a_side, 4), (b_out, b_side, 9)):
+        m = json.loads(side.read_text())
+        assert m["ok"] is True and m["instance_count"] == n, (side.name, m)
+        assert os.path.realpath(m["out"]) == os.path.realpath(out), (side.name, m["out"])
+        assert len(json.loads(out.read_text())["instances"]) == n
+
+    # Re-exporting A must not disturb B's sidecar (the "describes only the newest" failure).
+    b_before = b_side.read_text()
+    core.export_instances(a_insts, reg, str(a_out), region=region, requested_count=4)
+    assert b_side.read_text() == b_before, "re-exporting A rewrote B's sidecar"
 
 
 def test_carpet_target_ALIASING_the_sidecar_is_refused(tmp_path):
@@ -775,31 +928,19 @@ def test_carpet_target_ALIASING_the_sidecar_is_refused(tmp_path):
     carpet it is meant to certify, so the export exits 0 / PASS having shipped an `ok:true`
     sidecar and NO carpet — and destroys any carpet already at that path. The phase order is
     what made it destructive (under metrics-then-carpet the carpet survived), and the
-    operator's `filter_glob="*.json"` lists the sidecar right next to the carpets, so it is
+    operator's `filter_glob="*.json"` lists sidecars right next to the carpets, so it is
     reachable by a click, not just by a typo.
 
-    Three spellings, all refused. Spelling 3 is why the check compares RESOLVED paths rather
-    than basenames — there `--out` looks perfectly normal and the SIDECAR is the alias."""
+    The two NAME spellings are now refused by the RESERVATION instead (see
+    test_a_carpet_named_like_a_SIDECAR_is_refused_and_SURVIVES). The SYMLINK spelling
+    survives that and is still refused here — and it is precisely the one a basename test
+    would miss, because there `--out` looks perfectly normal and the SIDECAR is the alias."""
     doc, reg = _doc(tmp_path, count=4, seed=5)
 
-    # 1. --out IS the sidecar name.
-    alias = tmp_path / core.METRICS_NAME
-    with pytest.raises(core.ExportError, match="metrics sidecar"):
-        core.export_instances(doc["instances"], reg, str(alias), region=doc["region"])
-    assert not alias.exists(), "refused export still created the aliased file"
-
-    # 2. Same, but a real carpet already lives there — it must SURVIVE.
-    alias.write_text('{"PREVIOUS_CARPET": true}')
-    with pytest.raises(core.ExportError, match="metrics sidecar"):
-        core.export_instances(doc["instances"], reg, str(alias), region=doc["region"])
-    assert json.loads(alias.read_text()) == {"PREVIOUS_CARPET": True}, \
-        "the aliased carpet was destroyed"
-    alias.unlink()
-
-    # 3. The SIDECAR is a symlink to a normally-named carpet, so the sidecar write aliases.
+    # The sidecar is a symlink to a normally-named carpet, so the SIDECAR write aliases.
     real = tmp_path / "meadow.instances.json"
     real.write_text('{"PREVIOUS_CARPET": true}')
-    (tmp_path / core.METRICS_NAME).symlink_to(real)
+    _side(real).symlink_to(real)
     with pytest.raises(core.ExportError, match="metrics sidecar"):
         core.export_instances(doc["instances"], reg, str(real), region=doc["region"])
     assert json.loads(real.read_text()) == {"PREVIOUS_CARPET": True}, \
@@ -807,18 +948,69 @@ def test_carpet_target_ALIASING_the_sidecar_is_refused(tmp_path):
     assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".")] == [], "temp left"
 
 
+def test_a_carpet_named_like_a_SIDECAR_is_refused_and_SURVIVES(tmp_path):
+    """`METRICS_SUFFIX` is RESERVED: a carpet may not be named like a metrics sidecar.
+
+    This is the protection the sidecar rename briefly DELETED. It was originally about `--out`
+    aliasing the one fixed sidecar name; per-carpet naming removed that spelling, but the
+    danger did not go with it — a derived sidecar is still a real filename, so a carpet
+    sitting at `meadow.metrics.json` is destroyed by an unrelated `--out meadow.instances.json`
+    export the moment its sidecar resolves there. Reserving the suffix makes the sidecar
+    namespace disjoint from the carpet namespace, so no carpet this tool was allowed to write
+    can ever be a sidecar's target.
+
+    Both halves of the deleted assertion are restored, now as a refusal:
+      1. `--out <name>.metrics.json` is refused outright;
+      2. a real carpet already at that name SURVIVES the refused export byte-for-byte."""
+    doc, reg = _doc(tmp_path, count=4, seed=5)
+    for name in ("meadow.metrics.json", "backup.metrics.json", "a.b.METRICS.JSON",
+                 "meadow.instances.metrics.json"):
+        alias = tmp_path / name
+        with pytest.raises(core.ExportError, match="RESERVED"):
+            core.export_instances(doc["instances"], reg, str(alias), region=doc["region"])
+        assert not alias.exists(), "refused export still created the sidecar-named file"
+
+        # ...and with a real carpet already there, it must SURVIVE untouched.
+        alias.write_text('{"PREVIOUS_CARPET": true}')
+        with pytest.raises(core.ExportError, match="RESERVED"):
+            core.export_instances(doc["instances"], reg, str(alias), region=doc["region"])
+        assert json.loads(alias.read_text()) == {"PREVIOUS_CARPET": True}, \
+            "the sidecar-named carpet was destroyed"
+        alias.unlink()
+
+    # The reservation is checked on BOTH the written and the resolved name, so a symlink
+    # cannot smuggle either direction past it.
+    victim = tmp_path / "real.instances.json"
+    victim.write_text('{"PREVIOUS_CARPET": true}')
+    (tmp_path / "sneaky.metrics.json").symlink_to(victim)          # named reserved
+    with pytest.raises(core.ExportError, match="RESERVED"):
+        core.export_instances(doc["instances"], reg, str(tmp_path / "sneaky.metrics.json"),
+                              region=doc["region"])
+    (tmp_path / "innocent.instances.json").symlink_to(tmp_path / "resolves.metrics.json")
+    with pytest.raises(core.ExportError, match="RESERVED"):
+        core.export_instances(doc["instances"], reg,
+                              str(tmp_path / "innocent.instances.json"), region=doc["region"])
+    assert json.loads(victim.read_text()) == {"PREVIOUS_CARPET": True}
+    assert not (tmp_path / "resolves.metrics.json").exists()
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".")] == [], "temp left"
+
+
 def test_a_normal_carpet_beside_its_sidecar_still_exports(tmp_path):
     """Over-refusal guard for the above: the ORDINARY layout — a carpet and its sidecar as
     two separate files in one directory — must keep working, including a second export into
-    the same directory and a carpet whose name merely CONTAINS the sidecar's stem."""
+    the same directory and names that merely CONTAIN the reserved tail's words without
+    ending in it."""
     doc, reg = _doc(tmp_path, count=4, seed=5)
     for name in ("meadow.instances.json",
-                 "metrics_carpet_export_backup.instances.json",  # contains the stem
+                 "metrics_carpet_export.json",        # the OLD fixed sidecar name
+                 "my.metrics.notes.json",            # contains `.metrics.` but is not a tail
+                 "backup.metrics.instances.json",    # ...nor is this
                  "a.instances.json"):
         out = tmp_path / name
         core.export_instances(doc["instances"], reg, str(out), region=doc["region"])
         assert json.loads(out.read_text())["schema"] == core.SCHEMA
-        assert json.loads((tmp_path / core.METRICS_NAME).read_text())["ok"] is True
+        assert json.loads(_side(out).read_text())["ok"] is True
+        assert _side(out) != out
 
 
 def test_a_readonly_sidecar_export_LANDS_and_resets_the_mode(tmp_path):
@@ -833,7 +1025,7 @@ def test_a_readonly_sidecar_export_LANDS_and_resets_the_mode(tmp_path):
     doc, reg = _doc(tmp_path, count=4, seed=10)
     out = tmp_path / "carpet.instances.json"
     core.export_instances(doc["instances"], reg, str(out), region=doc["region"])
-    side_path = tmp_path / core.METRICS_NAME
+    side_path = _side(out)
     fresh_mode = stat.S_IMODE(side_path.stat().st_mode)
     assert fresh_mode != 0o444, "fixture assumption: a fresh sidecar is writable"
     side_path.chmod(0o444)
@@ -882,7 +1074,7 @@ def test_export_write_order_is_RED_sidecar_then_carpet_then_GREEN(tmp_path, monk
     assert sizes["sidecar:red"] > sizes["sidecar:green"], sizes
 
     # the happy path still ENDS green, with no in-progress marker left behind
-    side = json.loads((tmp_path / core.METRICS_NAME).read_text())
+    side = json.loads(_side(out).read_text())
     assert side["ok"] is True and side["problems"] == []
     assert json.loads(out.read_text()) == doc
 
@@ -926,7 +1118,7 @@ def test_a_KILL_in_the_write_window_cannot_leave_a_GREEN_sidecar(tmp_path):
 
     out = tmp_path / "carpet.instances.json"
     assert not out.exists(), "the carpet write never ran, so there must be no carpet"
-    side = json.loads((tmp_path / core.METRICS_NAME).read_text())
+    side = json.loads(_side(out).read_text())
     assert side["ok"] is False, "GREEN sidecar for a carpet that was never written"
     assert any(core.IN_PROGRESS_PROBLEM in p for p in side["problems"]), side["problems"]
 
@@ -986,7 +1178,7 @@ def test_a_FILE_SIZE_LIMIT_cannot_produce_a_GREEN_sidecar_for_an_unwritten_carpe
     assert "RESULT refused" in proc.stdout, proc.stdout + proc.stderr[-3000:]
 
     carpet = json.loads((tmp_path / "carpet.instances.json").read_text())
-    side = json.loads((tmp_path / core.METRICS_NAME).read_text())
+    side = json.loads(_side(tmp_path / "carpet.instances.json").read_text())
     assert not (side["ok"] and side["instance_count"] != len(carpet["instances"])), \
         "GREEN sidecar claims %d instances, carpet on disk has %d" % (
             side["instance_count"], len(carpet["instances"]))
@@ -1015,7 +1207,7 @@ def test_sidecar_records_the_SCATTER_PARAMETERS(tmp_path):
     # it must survive the real export round-trip, on disk
     metrics = core.export_instances(doc["instances"], reg, out, region=doc["region"],
                                     requested_count=4, scatter=sp)
-    side = json.loads((tmp_path / core.METRICS_NAME).read_text())
+    side = json.loads(_side(out).read_text())
     assert side == metrics and side["scatter"] == sp
 
     # and it must stay STRICTLY parseable JSON: non-finite parameters normalize to null,
@@ -1024,7 +1216,7 @@ def test_sidecar_records_the_SCATTER_PARAMETERS(tmp_path):
     assert nf == {"seed": 3, "min_dist": None,
                   "yaw_range": [None, 1.0], "scale_range": [1.0, None]}
     raw = Path(core.write_metrics(
-        core.build_metrics(doc, disk, [], 1.0, out, scatter=nf), str(tmp_path))).read_text()
+        core.build_metrics(doc, disk, [], 1.0, out, scatter=nf), out)).read_text()
     assert "NaN" not in raw and "Infinity" not in raw, raw
     assert json.loads(raw, parse_constant=_reject_constant)["scatter"] == nf
 
@@ -1064,7 +1256,7 @@ def test_metrics_fails_on_a_saturated_scatter(tmp_path):
     # The sidecar IS written on failure, and says ok:false: the artifact on disk must
     # describe THIS attempt (see test_a_failed_export_leaves_a_RED_sidecar for why a
     # missing sidecar is worse than a red one — it leaves the last SUCCESS on disk).
-    side = json.loads((tmp_path / core.METRICS_NAME).read_text())
+    side = json.loads(_side(out).read_text())
     assert side["ok"] is False and any("shortfall" in p for p in side["problems"]), side
 
 
@@ -1096,7 +1288,7 @@ def test_export_writes_doc_and_metrics(tmp_path):
                                     proxy_size=1.5)
     written = json.loads(out.read_text())
     assert written == doc
-    side = json.loads((tmp_path / core.METRICS_NAME).read_text())
+    side = json.loads(_side(out).read_text())
     assert side == metrics and side["proxy_size"] == 1.5 and side["ok"]
 
 

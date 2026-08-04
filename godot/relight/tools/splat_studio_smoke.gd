@@ -4,8 +4,9 @@ extends SceneTree
 # CarpetLoader.resync_materials, and SplatStudio's headless construct (the ONLY UI
 # assert). Prints `SPLAT_STUDIO_RESULT PASS/FAIL` and exits nonzero on failure.
 #
-# Scratch paths are `user://splat_studio_*` (distinct from carpet_smoke_* / carpet_perf_*)
-# and the sentinel is `SPLAT_STUDIO_RESULT` so this gate never clashes with the other
+# Scratch paths are `user://splat_studio_<pid>_*` (distinct from carpet_smoke_* /
+# carpet_perf_*, and per-process — see the block below) and the sentinel is
+# `SPLAT_STUDIO_RESULT` so this gate never clashes with the other
 # harnesses. pytest stays 141 (this is Godot-only); carpet_smoke + carpet_perf stay
 # PASS (their behavior is unchanged — resync_materials is additive, load_carpet is
 # untouched).
@@ -19,9 +20,31 @@ const RelightPlyLoader = preload("res://relight/relight_ply_loader.gd")
 const GaussianSceneRegistry = preload("res://addons/gdgs/runtime/render/gaussian_scene_registry.gd")
 const SplatStudio = preload("res://relight/splat_studio.gd")
 
-const TINY_A := "user://splat_studio_tiny_a.vply"
-const TINY_B := "user://splat_studio_tiny_b.vply"
-const TINY_C := "user://splat_studio_tiny_c.vply"
+# ---- per-RUN scratch fixtures (concurrency) ---------------------------------
+# `user://` is ONE directory shared by every Godot process on the machine. Unlike
+# `carpet_smoke.gd` / `carpet_perf.gd`, this harness has exactly ONE real launcher — the
+# headless command documented above, run by hand.
+# `precompute/tests/test_blender_carpet_export.py` never subprocesses this file; its
+# structural gate (`_assert_every_user_path_is_per_process`) reads it as TEXT to check every
+# `user://` literal carries the PID, it does not execute it. But ONE launcher run
+# concurrently with itself collides on a fixed name exactly as two different launchers would
+# — that is how the flakiness below was reproduced (concurrent by-hand runs), and it is also
+# how `splat_studio.gd`'s own scratch autosave (PRODUCT code, not this harness — see
+# `_rebuild`) was found to still be on a fixed name, surfacing here as spurious failures
+# inside the very gates this file added.
+#
+# This harness had NONE of it, which was worse than an ordinary race: `_check_foreign_frame_
+# fail_closed` PROVES its refusal by byte-comparing two saves through a `user://` file, so on
+# a fixed name a concurrent clean run could hand the mutant its own bytes and the item-1
+# mutation gate would go GREEN with the destroy live. A gate's own fixtures have to be
+# per-process or the gate is not evidence. Every scratch path goes through `_scratch_json`
+# (or the three fixture vars below); `_finish` removes this run's files so they do not
+# accumulate one set per invocation.
+var _pid: int = OS.get_process_id()
+var _scratch: Array[String] = []
+var TINY_A: String = "user://splat_studio_%d_tiny_a.vply" % _pid
+var TINY_B: String = "user://splat_studio_%d_tiny_b.vply" % _pid
+var TINY_C: String = "user://splat_studio_%d_tiny_c.vply" % _pid
 const MATERIAL_BYTES := 64            # 4 x vec4 (schema v2: +emission)
 const BYTES_PER_SPLAT := 240
 
@@ -55,6 +78,10 @@ func _initialize() -> void:
 	_check_variant_guards(problems)   # MAJOR 4 + MINOR 5: missing path / dup id
 	_check_resync_edges(problems)     # empty-resync clears; bad-resource resync fail-closed
 	_check_budget_nan(problems)       # MINOR 6: budget(NaN point_count) -> 0, not INT_MIN
+	_check_foreign_frame_fail_closed(problems)  # item 1: blender_zup / bad schema fail CLOSED
+	_check_instances_only_fail_closed(problems)  # item 1: godot-frame instances-only too
+	_check_drifted_studio_doc_loads_and_warns(problems)  # round-3: drift LOADS+warns, not refused
+	_check_absent_instances_clears_session(problems)  # G2: absent `instances` still adopts (behavioral half; the WARNING half is pytest's)
 
 	# Sanity: pytest is run by the orchestrator out-of-band; here we just confirm our
 	# scratch + sentinel are distinct from the other harnesses (no clash).
@@ -105,7 +132,7 @@ func _check_stroke_replay(problems: Array[String]) -> void:
 	]
 	var variants := [{"id": "a", "path": TINY_A}, {"id": "b", "path": TINY_B}]
 	var doc := ScatterCore.build_doc(variants, ops, 99)
-	var path := "user://splat_studio_replay.json"
+	var path := _scratch_json("replay.json")
 	if not ScatterCore.save_doc(doc, path):
 		problems.append("[replay] save_doc failed")
 		return
@@ -311,7 +338,7 @@ func _check_round_trip(problems: Array[String]) -> void:
 		{"tool": "stamp", "pos": [5.0, 0.0, 5.0], "yaw": 0.0, "scale": 1.0, "variant": "b"},
 	]
 	var doc := ScatterCore.build_doc(variants, ops, 7)
-	var path := "user://splat_studio_roundtrip.json"
+	var path := _scratch_json("roundtrip.json")
 	if not ScatterCore.save_doc(doc, path):
 		problems.append("[round-trip] save_doc failed")
 		return
@@ -369,7 +396,7 @@ func _check_resync(problems: Array[String]) -> void:
 			{"variant": "a", "pos": [2.0, 0.0, 0.0], "yaw": 0.0, "scale": 1.0, "id": 3},
 		],
 	}
-	var path := "user://splat_studio_resync.json"
+	var path := _scratch_json("resync.json")
 	_write_json(path, JSON.stringify(doc))
 
 	var parent := Node3D.new()
@@ -610,7 +637,7 @@ func _check_resync_queued_free(problems: Array[String]) -> void:
 			{"variant": "b", "pos": [1.0, 0.0, 0.0], "yaw": 0.0, "scale": 1.0, "id": 2},
 		],
 	}
-	var path := "user://_ss_resync_qfree.json"
+	var path := _scratch_json("resync_qfree.json")
 	_write_json(path, JSON.stringify(doc))
 	var parent := Node3D.new()
 	root.add_child(parent)
@@ -699,7 +726,7 @@ func _check_contract_tolerance(problems: Array[String]) -> void:
 			],
 		},
 	}
-	var path := "user://splat_studio_tolerance.json"
+	var path := _scratch_json("tolerance.json")
 	_write_json(path, JSON.stringify(doc))
 	var parent := Node3D.new()
 	root.add_child(parent)
@@ -793,7 +820,7 @@ func _check_protected_path(problems: Array[String]) -> void:
 			"datasets/x.json", "photoscan/y.json"]:
 		if not ScatterCore._is_protected_write(bad):
 			problems.append("[protected] path NOT flagged protected: %s" % bad)
-	for ok in ["user://carpet/x.json", "/tmp/normal.json", "res://carpet/meadow.json"]:
+	for ok in ["user://carpet/x_%d.json" % _pid, "/tmp/normal.json", "res://carpet/meadow.json"]:
 		if ScatterCore._is_protected_write(ok):
 			problems.append("[protected] NORMAL path flagged protected: %s" % ok)
 	# (b) end-to-end: save_doc refuses a protected path (returns false, writes nothing).
@@ -805,7 +832,7 @@ func _check_protected_path(problems: Array[String]) -> void:
 	# (c) _rebuild writes to the SCRATCH autosave, NOT _doc_path. Seed a doc at a known
 	# user:// path, load_from it (sets _doc_path), snapshot its bytes, commit a stroke,
 	# then assert the loaded file is UNCHANGED (the autosave went elsewhere).
-	var load_path := "user://_ss_protected_loaded.json"
+	var load_path := _scratch_json("protected_loaded.json")
 	ScatterCore.save_doc(doc, load_path)
 	var s := SplatStudio.new()
 	root.add_child(s)
@@ -832,17 +859,30 @@ func _check_protected_path(problems: Array[String]) -> void:
 func _check_hostile_json(problems: Array[String]) -> void:
 	var n0 := problems.size()
 	# Structural malformation -> open_doc returns a clean {ok:false} (not a crash/null).
+	# Every body here carries a VALID header (schema + frame:"godot") on purpose: open_doc
+	# fails closed on the header FIRST (see _check_foreign_frame_fail_closed), so without one
+	# these rows would all short-circuit there and the studio/instances paths they exist to
+	# exercise — apply_ops on a hostile stroke, _instances_match on a hostile `instances` —
+	# would never be reached. `_hdr` prepends the header to each body.
 	var cases := [
-		['{"studio":"not_a_dict"}', false],
-		['{"studio":{"strokes":"not_array"}}', false],
-		['{"studio":{"strokes":[{"tool":"stamp","pos":"oops","variant":"a"}]}}', true],
-		['{"studio":{"strokes":[{"tool":"stamp","pos":[1.0],"variant":"a"}]}}', true],
-		['{"studio":{"strokes":[]},"instances":"oops"}', true],
-		['{"studio":{"strokes":[]},"instances":5}', true],
+		[_hdr('"studio":"not_a_dict"'), false],
+		[_hdr('"studio":{"strokes":"not_array"}'), false],
+		[_hdr('"studio":{"strokes":[{"tool":"stamp","pos":"oops","variant":"a"}]}'), true],
+		[_hdr('"studio":{"strokes":[{"tool":"stamp","pos":[1.0],"variant":"a"}]}'), true],
+		[_hdr('"studio":{"strokes":[]},"instances":"oops"'), true],
+		[_hdr('"studio":{"strokes":[]},"instances":5'), true],
+		# ...and the HEADER refusals themselves (item 1): a doc the studio cannot re-emit
+		# must never come back ok, whatever else is well-formed about it.
+		['{"frame":"godot","studio":{"strokes":[]}}', false],                     # no schema
+		['{"schema":"splat_carpet 2","frame":"godot","studio":{"strokes":[]}}', false],
+		['{"schema":"splat_carpet 1","studio":{"strokes":[]}}', false],           # no frame
+		['{"schema":"splat_carpet 1","frame":"blender_zup","studio":{"strokes":[]}}', false],
+		['{"schema":5,"frame":"godot"}', false],                                 # wrong TYPE
+		['{"schema":"splat_carpet 1","frame":["godot"]}', false],
 	]
 	var idx := 0
 	for c in cases:
-		var p := "user://_ss_hostile_%d.json" % idx
+		var p := _scratch_json("hostile_%d.json" % idx)
 		idx += 1
 		_write_json(p, String(c[0]))
 		var r = ScatterCore.open_doc(p)
@@ -895,7 +935,7 @@ func _check_hostile_json(problems: Array[String]) -> void:
 	]:
 		var hd := {"schema": "splat_carpet 1", "frame": "godot"}
 		hd.merge(hostile_fields, true)
-		var hp := "user://_ss_hostile_tl_%d.json" % tl_idx
+		var hp := _scratch_json("hostile_tl_%d.json" % tl_idx)
 		tl_idx += 1
 		_write_json(hp, JSON.stringify(hd))
 		s3.load_from(hp) # must not abort the gate (no SCRIPT ERROR)
@@ -957,7 +997,7 @@ func _check_variant_guards(problems: Array[String]) -> void:
 			[{"id": "a", "path": TINY_A, "point_count": 5}],
 			[{"tool": "stamp", "pos": [0.0, 0.0, 0.0], "yaw": 0.0, "scale": 1.0, "variant": "ghost"}],
 			1)
-	var bad_path := "user://_ss_loadfrom_bad.json"
+	var bad_path := _scratch_json("loadfrom_bad.json")
 	ScatterCore.save_doc(bad_doc, bad_path)
 	var s2 := SplatStudio.new()
 	root.add_child(s2)
@@ -982,7 +1022,7 @@ func _check_resync_edges(problems: Array[String]) -> void:
 		"variants": [{"id": "a", "path": TINY_A}],
 		"instances": [{"variant": "a", "pos": [0.0, 0.0, 0.0], "yaw": 0.0, "scale": 1.0, "id": 1}],
 	}
-	var path := "user://_ss_resync_empty.json"
+	var path := _scratch_json("resync_empty.json")
 	_write_json(path, JSON.stringify(doc))
 	var parent := Node3D.new()
 	root.add_child(parent)
@@ -1047,6 +1087,396 @@ func _check_budget_nan(problems: Array[String]) -> void:
 		print("[splat-studio][budget-nan] budget(NaN -> 0) + budget(negative -> 0 clamp) OK")
 
 
+# ─── 19. FAIL CLOSED on a doc this editor cannot RE-EMIT (item 1, MAJOR) ─────────
+# THE reproduced destroy path. A real `frame:"blender_zup"` carpet — the shape
+# blender/splat_carpet_export.py emits — handed to Splat Studio loaded `ok=true` with
+# `children=0`: every Blender-authored instance silently DROPPED (they live in
+# `instances[]`, not in a `studio` block the editor can replay), the BLENDER-frame `region`
+# adopted verbatim, and the next save re-emitted
+# `{"frame":"godot","instances":[],"region":<blender-frame>}` over the author's real
+# carpet — an empty document MISLABELLED as the Godot frame.
+#
+# Each half below is asserted so that removing the guard reproduces the destroy:
+#   (a) open_doc REFUSES it (ok:false) and returns NO doc for anyone to adopt;
+#   (b) load_from returns false;
+#   (c) the session is UNCHANGED by the refused load — op count, palette and region all
+#       survive, proven by comparing the BYTES save_to writes before and after. Without the
+#       guard those bytes become the frame-lying empty doc, so this is the assertion the
+#       mutation flips;
+#   (d) the same doc still loads through CarpetLoader (the ONE conversion site): the refusal
+#       is scoped to the EDITOR, it does not make Blender carpets unusable;
+#   (e) the sibling header refusals (absent/wrong schema, absent frame) leave the session
+#       equally untouched — the whole class fails closed, not just the one reported shape.
+func _check_foreign_frame_fail_closed(problems: Array[String]) -> void:
+	var n0 := problems.size()
+
+	# A real Blender-producer-shaped carpet: Z-up TRS, a Blender-frame region, 3 instances.
+	var bz_doc := {
+		"schema": "splat_carpet 1",
+		"frame": "blender_zup",
+		"region": {"min": [-8.0, -8.0], "max": [8.0, 8.0], "ground_y": 0.0},
+		"variants": [{"id": "a", "path": TINY_A}, {"id": "b", "path": TINY_B}],
+		"instances": [
+			{"variant": "a", "pos": [1.0, 2.0, 0.0], "yaw": 0.7, "scale": 1.0, "seed": 0},
+			{"variant": "b", "pos": [-4.0, 0.5, 0.0], "yaw": -1.9, "scale": 0.8, "seed": 1},
+			{"variant": "a", "pos": [0.0, -2.0, 0.0], "yaw": 0.4, "scale": 1.25, "seed": 2},
+		],
+	}
+	var bz_path := _scratch_json("foreign_blender.json")
+	_write_json(bz_path, JSON.stringify(bz_doc))
+
+	# (a) open_doc fails closed and hands back nothing.
+	var opened = ScatterCore.open_doc(bz_path)
+	if typeof(opened) != TYPE_DICTIONARY:
+		problems.append("[foreign] open_doc did not return a Dictionary for a blender_zup doc")
+		return
+	if bool(opened.get("ok", false)):
+		problems.append("[foreign] open_doc ACCEPTED a frame='blender_zup' doc (must fail closed)")
+	if not String(opened.get("error", "")).contains("frame"):
+		problems.append("[foreign] open_doc refusal does not name the frame: '%s'" % opened.get("error", ""))
+	if not (opened.get("doc", null) is Dictionary) or not (opened["doc"] as Dictionary).is_empty():
+		problems.append("[foreign] open_doc returned a non-empty doc on refusal (a caller could adopt it)")
+
+	# A live session with real content: one stamp, a palette, a GODOT-frame region.
+	var s := SplatStudio.new()
+	root.add_child(s)
+	var parent := Node3D.new()
+	root.add_child(parent)
+	s.set_carpet_parent(parent)
+	s.set_variants([{"id": "a", "path": TINY_A, "point_count": 5}])
+	s.set_region({"min": [-3.0, -3.0], "max": [3.0, 3.0], "ground_y": 0.0})
+	s.commit_stamp(Vector3(1.0, 0.0, 2.0), "a", 0.3, 1.1)
+	var ops_before := s.op_count()
+	var kids_before := parent.get_child_count()
+	if ops_before != 1 or kids_before != 1:
+		problems.append("[foreign] fixture session wrong (ops=%d kids=%d, want 1/1)" % [ops_before, kids_before])
+	var before_path := _scratch_json("foreign_before.json")
+	if not s.save_to(before_path):
+		problems.append("[foreign] fixture save_to failed")
+	var before := FileAccess.get_file_as_string(before_path)
+	if not before.contains('"instances"') or before.contains('"instances": []'):
+		problems.append("[foreign] fixture save has no instances — the comparison would be vacuous")
+
+	# (b)+(c)+(e): every unre-emittable header is refused AND changes nothing.
+	var refuse_cases := [
+		[bz_path, "blender_zup"],
+		# Each of these has exactly ONE fault, so the label names what was refused.
+		[_write_foreign(bz_doc, {"frame": "godot"}, ["schema"], "foreign_noschema.json"), "no-schema"],
+		[_write_foreign(bz_doc, {"schema": "splat_carpet 2", "frame": "godot"}, [],
+				"foreign_schema2.json"), "schema-2"],
+		[_write_foreign(bz_doc, {}, ["frame"], "foreign_noframe.json"), "no-frame"],
+	]
+	for c in refuse_cases:
+		var p: String = c[0]
+		var label: String = c[1]
+		if s.load_from(p):
+			problems.append("[foreign] load_from ACCEPTED a %s doc (must fail closed)" % label)
+		if s.op_count() != ops_before:
+			problems.append("[foreign] %s: refused load changed op_count %d -> %d" % [label, ops_before, s.op_count()])
+		if parent.get_child_count() != kids_before:
+			problems.append("[foreign] %s: refused load changed carpet children %d -> %d (instances destroyed)" % [
+					label, kids_before, parent.get_child_count()])
+		var after_path := _scratch_json("foreign_after.json")
+		if not s.save_to(after_path):
+			problems.append("[foreign] %s: save_to after the refused load failed" % label)
+		var after := FileAccess.get_file_as_string(after_path)
+		if after != before:
+			problems.append(("[foreign] %s: save_to after a REFUSED load re-emitted a DIFFERENT "
+					+ "doc — the session was corrupted by the refusal:\n%s") % [label, after])
+	s.queue_free()
+	parent.queue_free()
+
+	# (d) the refusal is EDITOR-scoped: the same blender_zup carpet still loads (and
+	# converts) through CarpetLoader, the one documented conversion site.
+	var lp := Node3D.new()
+	root.add_child(lp)
+	var lr := CarpetLoader.load_carpet(bz_path, lp)
+	if not bool(lr.get("ok", false)):
+		problems.append("[foreign] CarpetLoader REJECTED the blender_zup carpet: %s — the studio "
+				% lr.get("error", "?") + "refusal must not make Blender carpets unloadable")
+	elif (lr["nodes"] as Array).size() != 3:
+		problems.append("[foreign] CarpetLoader loaded %d/3 blender_zup instances" % (lr["nodes"] as Array).size())
+	lp.free()
+	RelightPass.clear_materials()
+
+	if problems.size() == n0:
+		print("[splat-studio][foreign] blender_zup/bad-schema docs refused by open_doc + load_from, "
+				+ "session intact, save_to still writes the author's carpet, CarpetLoader still loads it OK")
+
+
+# ─── 19b. FAIL CLOSED on a GODOT-frame INSTANCES-ONLY carpet (item 1, the other half) ──
+# The frame guard above closed one spelling of the destroy and left the majority spelling
+# WIDE OPEN: a carpet with a perfect `{"schema":"splat_carpet 1","frame":"godot"}` header and
+# no `studio` block. That is what `carpet_perf.gd` writes and what a human hand-authors, and
+# `open_doc` used to declare it `integrity:true` ("a hand-authored instances.json is trivially
+# integral") — so `load_from` adopted it and reproduced the whole original destroy:
+# `load_from` true, 0 children spawned, the AUTHOR'S LIVE SESSION zeroed (ops 2 -> 0,
+# children 5 -> 0, materials 5 -> 0) before any save, and `save_to` over the same path then
+# writing `instances: []`. Verified victims: `perf_carpet_baseline` 1 -> 0 instances,
+# `perf_carpet_budget` 9 -> 0.
+#
+# The predicate is REPLAYABILITY, not the frame: the studio edits an op list, and a document
+# with no ops has nothing for it to edit — every instance would be dropped on the way in and
+# an empty carpet written on the way out. Refusing is honest; it is not a capability
+# regression, because the studio never could EDIT such a carpet. (d) below pins that they
+# remain fully loadable through `carpet_loader`.
+func _check_instances_only_fail_closed(problems: Array[String]) -> void:
+	var n0 := problems.size()
+
+	# A real godot-frame instances-only carpet, 9 instances — the perf_carpet_budget shape.
+	var insts: Array = []
+	for i in 9:
+		insts.append({"variant": "a" if i % 2 == 0 else "b", "pos": [float(i), 0.0, 1.5],
+				"yaw": 0.1 * i, "scale": 1.0 + 0.01 * i})
+	var io_doc := {
+		"schema": "splat_carpet 1",
+		"frame": "godot",
+		"region": {"min": [-8.0, -8.0], "max": [8.0, 8.0], "ground_y": 0.0},
+		"variants": [{"id": "a", "path": TINY_A}, {"id": "b", "path": TINY_B}],
+		"instances": insts,
+	}
+	var io_path := _scratch_json("instances_only.json")
+	_write_json(io_path, JSON.stringify(io_doc))
+	var source_before := FileAccess.get_file_as_string(io_path)
+
+	# (a) open_doc stays a READER (ok:true — it is a diagnostic) but must report integrity
+	# HONESTLY: an EMPTY replay does not match a 9-element instances[].
+	var opened = ScatterCore.open_doc(io_path)
+	if not bool(opened.get("ok", false)):
+		problems.append("[instances-only] open_doc refused a valid godot-frame carpet: %s"
+				% opened.get("error", "?"))
+	if bool(opened.get("integrity", false)):
+		problems.append(("[instances-only] open_doc claims integrity:true for a doc whose "
+				+ "replay is EMPTY and whose instances[] holds %d — that claim is what let "
+				+ "load_from destroy it") % (io_doc["instances"] as Array).size())
+	if (opened.get("replayed", []) as Array).size() != 0:
+		problems.append("[instances-only] open_doc replayed something from a doc with no strokes")
+
+	# A live session with REAL content: 2 ops, several spawned children, bound materials.
+	var s := SplatStudio.new()
+	root.add_child(s)
+	var parent := Node3D.new()
+	root.add_child(parent)
+	s.set_carpet_parent(parent)
+	s.set_ground_y(0.0)
+	s.set_variants([{"id": "a", "path": TINY_A, "point_count": 5}])
+	s.set_region({"min": [-3.0, -3.0], "max": [3.0, 3.0], "ground_y": 0.0})
+	s.commit_stamp(Vector3(1.0, 0.0, 2.0), "a", 0.3, 1.1)
+	s.commit_stamp(Vector3(-1.0, 0.0, 0.5), "a", -0.2, 0.9)
+	var ops_before := s.op_count()
+	var kids_before := parent.get_child_count()
+	var mats_before := RelightPass._material_count
+	if ops_before != 2 or kids_before != 2 or mats_before <= 0:
+		problems.append("[instances-only] fixture session wrong (ops=%d kids=%d mats=%d, want 2/2/>0)"
+				% [ops_before, kids_before, mats_before])
+	var before_path := _scratch_json("instances_only_before.json")
+	if not s.save_to(before_path):
+		problems.append("[instances-only] fixture save_to failed")
+	var before := FileAccess.get_file_as_string(before_path)
+	if not before.contains('"instances"') or before.contains('"instances": []'):
+		problems.append("[instances-only] fixture save has no instances — comparison would be vacuous")
+
+	# (b) load_from REFUSES it, and (c) the session is untouched — ops, children, materials
+	# and the bytes save_to writes. These four are the assertions the mutation flips.
+	if s.load_from(io_path):
+		problems.append("[instances-only] load_from ACCEPTED an instances-only carpet (must fail closed)")
+	if s.op_count() != ops_before:
+		problems.append("[instances-only] refused load changed op_count %d -> %d" % [ops_before, s.op_count()])
+	if parent.get_child_count() != kids_before:
+		problems.append("[instances-only] refused load changed carpet children %d -> %d (session destroyed)"
+				% [kids_before, parent.get_child_count()])
+	if RelightPass._material_count != mats_before:
+		problems.append("[instances-only] refused load changed _material_count %d -> %d"
+				% [mats_before, RelightPass._material_count])
+	var after_path := _scratch_json("instances_only_after.json")
+	if not s.save_to(after_path):
+		problems.append("[instances-only] save_to after the refused load failed")
+	if FileAccess.get_file_as_string(after_path) != before:
+		problems.append(("[instances-only] save_to after a REFUSED load re-emitted a DIFFERENT "
+				+ "doc — the session was corrupted:\n%s") % FileAccess.get_file_as_string(after_path))
+	# ...and the foreign carpet itself is byte-unchanged: nothing wrote through _doc_path.
+	if FileAccess.get_file_as_string(io_path) != source_before:
+		problems.append("[instances-only] the refused carpet file itself was MODIFIED")
+	s.queue_free()
+	parent.queue_free()
+
+	# (d) editor-scoped, exactly like the blender_zup half: carpet_loader still loads all 9.
+	var lp := Node3D.new()
+	root.add_child(lp)
+	var lr := CarpetLoader.load_carpet(io_path, lp)
+	if not bool(lr.get("ok", false)):
+		problems.append("[instances-only] CarpetLoader REJECTED it: %s — the studio refusal must "
+				% lr.get("error", "?") + "not make instances-only carpets unusable")
+	elif (lr["nodes"] as Array).size() != 9:
+		problems.append("[instances-only] CarpetLoader loaded %d/9 instances" % (lr["nodes"] as Array).size())
+	lp.free()
+	RelightPass.clear_materials()
+
+	# (e) OVER-REFUSAL control: the same instances, but WITH the studio block that produced
+	# them, must still load. Otherwise "refuse when integrity is false" could be satisfied by
+	# refusing everything, and the studio's own save/load round-trip would be broken.
+	var own_ops: Array = [
+		{"tool": "stamp", "pos": [0.0, 0.0, 0.0], "yaw": 0.0, "scale": 1.0, "variant": "a"},
+		{"tool": "stamp", "pos": [2.0, 0.0, 1.0], "yaw": 0.5, "scale": 1.2, "variant": "a"},
+	]
+	var own_doc := ScatterCore.build_doc([{"id": "a", "path": TINY_A, "point_count": 5}],
+			own_ops, 17, {"min": [-3.0, -3.0], "max": [3.0, 3.0], "ground_y": 0.0})
+	var own_path := _scratch_json("instances_only_own.json")
+	if not ScatterCore.save_doc(own_doc, own_path):
+		problems.append("[instances-only] could not save the studio's own doc")
+	var s2 := SplatStudio.new()
+	root.add_child(s2)
+	var p2 := Node3D.new()
+	root.add_child(p2)
+	s2.set_carpet_parent(p2)
+	s2.set_ground_y(0.0)
+	if not s2.load_from(own_path):
+		problems.append("[instances-only] load_from REFUSED the studio's OWN saved doc — the "
+				+ "integrity guard is over-refusing (it must only refuse UNREPLAYABLE docs)")
+	elif s2.op_count() != own_ops.size():
+		problems.append("[instances-only] own doc loaded with %d ops, want %d"
+				% [s2.op_count(), own_ops.size()])
+	s2.queue_free()
+	p2.queue_free()
+	RelightPass.clear_materials()
+
+	if problems.size() == n0:
+		print("[splat-studio][instances-only] godot-frame instances-only carpet: open_doc reports "
+				+ "integrity:false, load_from refuses, session + source bytes intact, CarpetLoader "
+				+ "still loads all 9, and the studio's own replayable doc still loads OK")
+
+
+# ─── 19d. DRIFT: a doc THIS EDITOR authored, one saved instance hand-nudged afterward
+# (round-3 fix — the over-refusal this task exists to remove) ──────────────────────────────
+# Distinct from 19b's instances-only doc: this one carries a REAL `studio` block — the exact
+# two stamps that produced it — so its replay is NON-EMPTY. `integrity` is still false (same
+# `_instances_match` predicate as 19b: the saved `instances[0].pos` was nudged by hand after
+# saving, so it no longer byte-matches the replay), but the harm is NOT the same as 19b: there
+# the replay is empty and every instance would be dropped; here the replay IS the carpet, and
+# `_rebuild()` reconstructs it correctly. A cut of `load_from` that refuses on ANY
+# `integrity == false` (which is what round 1/2 shipped) cannot tell these two apart — it
+# refuses this doc too, and every previously-saved studio doc becomes unopenable the day
+# `apply_ops`/`fill_region`/the RNG changes, even though nothing here is actually lost. This
+# must now LOAD (ops/children restored from the replay); the WARNING half (that the hand-edit
+# is being discarded, not silently) is asserted by
+# `test_blender_carpet_export::test_splat_studio_drifted_instances_logs_a_warning`, which
+# subprocesses this harness and greps its stderr — same split as 19c (GDScript cannot observe
+# its own `push_warning`).
+func _check_drifted_studio_doc_loads_and_warns(problems: Array[String]) -> void:
+	var n0 := problems.size()
+	var ops: Array = [
+		{"tool": "stamp", "pos": [0.0, 0.0, 0.0], "yaw": 0.0, "scale": 1.0, "variant": "a"},
+		{"tool": "stamp", "pos": [2.0, 0.0, 1.0], "yaw": 0.5, "scale": 1.2, "variant": "a"},
+	]
+	var doc := ScatterCore.build_doc([{"id": "a", "path": TINY_A, "point_count": 5}],
+			ops, 23, {"min": [-3.0, -3.0], "max": [3.0, 3.0], "ground_y": 0.0})
+	# Hand-nudge ONE saved instance's pos. The `studio` block (the strokes) is left
+	# untouched, so the replay stays the real 2-stamp carpet; only the flat `instances[]`
+	# now disagrees with it — this IS drift, not an empty replay.
+	var insts: Array = doc["instances"]
+	var nudged: Dictionary = (insts[0] as Dictionary).duplicate(true)
+	var pos: Array = (nudged["pos"] as Array).duplicate()
+	pos[0] = float(pos[0]) + 5.0
+	nudged["pos"] = pos
+	insts[0] = nudged
+	doc["instances"] = insts
+	var drift_path := _scratch_json("drifted_studio.json")
+	if not _write_json(drift_path, JSON.stringify(doc)):
+		problems.append("[drift] could not write the drifted fixture doc")
+		return
+
+	# Sanity on the fixture itself: open_doc must see a NON-EMPTY replay that disagrees with
+	# the saved instances[] — otherwise this isn't testing drift, it's testing 19b again.
+	var opened = ScatterCore.open_doc(drift_path)
+	if not bool(opened.get("ok", false)):
+		problems.append("[drift] open_doc refused a valid drifted doc: %s" % opened.get("error", "?"))
+	if bool(opened.get("integrity", false)):
+		problems.append("[drift] open_doc claims integrity:true for a doc whose instances[0].pos was hand-nudged")
+	if (opened.get("replayed", []) as Array).size() != ops.size():
+		problems.append(("[drift] open_doc's replay is not the %d-stamp carpet this doc actually "
+				+ "authored — the fixture is vacuous") % ops.size())
+
+	var s := SplatStudio.new()
+	root.add_child(s)
+	var parent := Node3D.new()
+	root.add_child(parent)
+	s.set_carpet_parent(parent)
+	s.set_ground_y(0.0)
+	if not s.load_from(drift_path):
+		problems.append("[drift] load_from REFUSED a doc with a real, replayable studio block "
+				+ "just because its saved instances[] drifted — this is the over-refusal the "
+				+ "round-3 fix removes (drift must LOAD, warned, not be refused)")
+	elif s.op_count() != ops.size():
+		problems.append("[drift] drifted doc loaded with %d ops, want %d" % [s.op_count(), ops.size()])
+	elif parent.get_child_count() != ops.size():
+		problems.append("[drift] drifted doc loaded %d children, want %d"
+				% [parent.get_child_count(), ops.size()])
+	s.queue_free()
+	parent.queue_free()
+	RelightPass.clear_materials()
+
+	if problems.size() == n0:
+		print("[splat-studio][drift] a doc this editor authored, with one saved instance "
+				+ "hand-nudged afterward, LOADS (ops/children restored from the replay) instead "
+				+ "of being refused — see the paired pytest test for the warning")
+
+
+# ─── 19c. Absent `instances` (G2, round-2 hardening) ──────────────────────────────
+# A doc with NO `studio` block AND NO `instances` key at all — not `null`, not `{}`, just
+# absent — passes `open_doc`'s integrity check HONESTLY (an empty replay matches the
+# defaulted-empty `instances`, per `Dictionary.get`'s default-for-absent-key semantics), so
+# `load_from` does NOT refuse it — that is correct, refusing would also break re-opening a
+# legitimately empty studio session. What this checks is the BEHAVIORAL half only: adoption
+# still proceeds (returns true) and still clears whatever was live. The WARNING half (that
+# this is no longer silent) cannot be observed from GDScript — see
+# `test_blender_carpet_export.py::test_splat_studio_absent_instances_logs_a_warning`, which
+# subprocesses this harness and greps its stderr for the push_warning this scratch path name
+# is chosen to make unambiguous.
+func _check_absent_instances_clears_session(problems: Array[String]) -> void:
+	var n0 := problems.size()
+	var absent_path := _scratch_json("absent_instances.json")
+	_write_json(absent_path, '{"schema":"splat_carpet 1","frame":"godot","variants":[]}')
+
+	var s := SplatStudio.new()
+	root.add_child(s)
+	var parent := Node3D.new()
+	root.add_child(parent)
+	s.set_carpet_parent(parent)
+	s.set_variants([{"id": "a", "path": TINY_A, "point_count": 5}])
+	s.commit_stamp(Vector3(0.0, 0.0, 0.0), "a", 0.0, 1.0)
+	s.commit_stamp(Vector3(1.0, 0.0, 0.0), "a", 0.0, 1.0)
+	if s.op_count() != 2 or parent.get_child_count() != 2:
+		problems.append("[absent-instances] fixture session wrong (ops=%d kids=%d, want 2/2)"
+				% [s.op_count(), parent.get_child_count()])
+
+	if not s.load_from(absent_path):
+		problems.append("[absent-instances] load_from returned false for a doc with an absent "
+				+ "`instances` key — it should be ACCEPTED (an honest empty replay), just logged")
+	if s.op_count() != 0:
+		problems.append("[absent-instances] session not cleared: op_count=%d, want 0" % s.op_count())
+	if parent.get_child_count() != 0:
+		problems.append("[absent-instances] session not cleared: children=%d, want 0" % parent.get_child_count())
+	s.queue_free()
+	parent.queue_free()
+
+	if problems.size() == n0:
+		print("[splat-studio][absent-instances] doc with no `instances` key adopts (not refused) "
+				+ "and clears the prior session OK — see the paired pytest test for the warning")
+
+
+# `base` with `patch` merged over it and `erase_keys` removed, written to this run's
+# scratch path for `name` (see `_scratch_json`). Returns the path. Used to mint one-fault
+# header variants of a valid carpet.
+func _write_foreign(base: Dictionary, patch: Dictionary, erase_keys: Array, name: String) -> String:
+	var d := base.duplicate(true)
+	d.merge(patch, true)
+	for k in erase_keys:
+		d.erase(k)
+	var p := _scratch_json(name)
+	_write_json(p, JSON.stringify(d))
+	return p
+
+
 # ─── helpers ──────────────────────────────────────────────────────────────────────
 
 # Deep compare two instance lists on the loader-relevant fields. id is part of the
@@ -1077,6 +1507,17 @@ func _instances_equal(a: Array, b: Array) -> bool:
 	return true
 
 
+# A per-RUN `user://` scratch path (see the _pid block at the top). Recorded for cleanup.
+# EVERY scratch file in this harness comes from here or from the three TINY_* fixtures, so
+# there is one place a fixed name could ever be reintroduced — and
+# test_blender_carpet_export::test_splat_studio_user_paths_are_ALL_per_process fails if it is.
+func _scratch_json(name: String) -> String:
+	var p := "user://splat_studio_%d_%s" % [_pid, name]
+	if not _scratch.has(p):
+		_scratch.append(p)
+	return p
+
+
 func _write_json(path: String, text: String) -> bool:
 	var f := FileAccess.open(path, FileAccess.WRITE)
 	if f == null:
@@ -1084,6 +1525,13 @@ func _write_json(path: String, text: String) -> bool:
 	f.store_string(text)
 	f.close()
 	return true
+
+
+# Wraps a raw JSON doc BODY in the valid header open_doc requires, so a hostile-body case
+# reaches the studio/instances code it is meant to exercise instead of stopping at the
+# header check. `body` is the inner "key":value list, with no braces.
+func _hdr(body: String) -> String:
+	return '{"schema":"splat_carpet 1","frame":"godot",%s}' % body
 
 
 # Minimal valid `splat_relight_schema 1` PLY (mirrors carpet_smoke's fixture).
@@ -1133,5 +1581,12 @@ func _write_tiny_relightply(path: String, n: int, albedo_base: float) -> void:
 
 
 func _finish(ok: bool) -> void:
+	# Remove this run's PID-suffixed scratch files (they are per-run now, so leaving them
+	# would accumulate one set per invocation). Failures are ignored — cleanup must never
+	# change the verdict.
+	for p in _scratch:
+		DirAccess.remove_absolute(p)
+	for p in [TINY_A, TINY_B, TINY_C]:
+		DirAccess.remove_absolute(p)
 	print("SPLAT_STUDIO_RESULT %s" % ("PASS" if ok else "FAIL"))
 	quit(0 if ok else 1)

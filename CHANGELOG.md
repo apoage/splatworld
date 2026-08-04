@@ -5,6 +5,88 @@ All notable changes. Versions are bumped by the dark-factory release ritual
 
 ## [Unreleased]
 
+## [0.31.0] — 2026-08-04
+Carpet-contract hardening: the scoped run took items **1, 2, 3, 10** of
+`tasks/2026-07-27-carpet-contract-hardening.md`. It needed **three fix cycles** — the first cut
+shipped a BLOCKER and three MAJORs, and the adversarial panel refuted the headline claim of two of
+the four items. Everything below is the post-fix state; the task file carries the corrections
+inline, and the first-cut claims should not be read as history.
+
+- **Item 10 — the export sidecar is named after the carpet: `metrics_carpet_export.json` →
+  `<carpet-stem>.metrics.json`.** The fixed per-directory name meant two carpets in one directory
+  shared one sidecar describing only the newest, and under concurrent export (A stalled inside its
+  two-phase window, B completing in the stall) the directory ended up holding `ok:true
+  instance_count=400` beside a carpet with 7 — both processes exiting 0, i.e. the two-phase
+  guarantee held per-process but not per-directory. **Subsumes items 4 and 7.**
+  - **The first cut was NOT the structural fix it claimed to be, and it deleted a shipped
+    refusal.** Stripping either `.instances.json` *or* just the extension mapped
+    `meadow.instances.json` and `meadow.json` (both legal `--out` names) onto ONE
+    `meadow.metrics.json`, and it dropped `doc_target`'s refusal of `--out` onto a sidecar path —
+    so an unrelated export's sidecar silently overwrote a real carpet at `*.metrics.json`, rc=0 /
+    PASS, which v0.30.1 explicitly refused. Now: the derivation is **injective** (exact
+    case-sensitive `.instances.json` tail → `<stem>.metrics.json`; every other legal `.json` →
+    `<full-name>.metrics.json`, so `meadow.json` → `meadow.json.metrics.json`) **and**
+    `.metrics.json` is a **RESERVED** `--out` suffix, refused on both the written and the resolved
+    spelling. Derivation injective + namespace disjoint = the aliasing class is structural, not
+    guarded. Gated by a 10-spelling injectivity test, the same-stem pairs, and the deleted
+    anti-destruction rows restored as a refusal.
+  - Still NOT fixed, and no longer claimed to be: a carpet a human hand-places at a
+    `*.metrics.json` name is overwritable (the exporter can no longer create that precondition),
+    and two concurrent exports of the *same* carpet stem still race.
+- **Item 1 — Splat Studio fails closed on a document it would destroy.** `open_doc` used to accept
+  a `frame:"blender_zup"` carpet, drop all its instances, adopt the Blender-frame `region`, and
+  re-emit `{"frame":"godot","instances":[]}` over the author's real carpet.
+  - **The first cut guarded the wrong predicate.** Keying on `frame` closed only the Blender
+    spelling; a **godot-frame instances-only** carpet has a flawless header, and `open_doc`
+    hardcoded `integrity: true` on its no-`studio` path. Reproduced on a real 9-instance
+    `perf_carpet_budget.instances.json`: `load_from` true, 0 children, `save_to` re-emitting
+    `instances: []`, and the author's **live session zeroed** (ops 2→0, children 5→0, materials
+    5→0) before any save. The class is "anything `carpet_perf` writes or a human hand-authors".
+  - **The second cut then OVER-refused.** Refusing on any `integrity == false` also rejected docs
+    the studio itself authored whose saved `instances[]` had been hand-nudged — which replay
+    correctly and rebuilt fine before — and would have hard-version-locked every saved studio doc
+    the day `apply_ops` or the RNG changed. Its error message even printed `replayed 2, doc holds
+    2` while claiming the instances would be dropped.
+  - **Shipped predicate:** `open_doc` computes `integrity` honestly on every path and stays a
+    reader; `load_from` refuses **only** when the replay is EMPTY while the saved `instances[]` is
+    non-empty (the actual destroy), atomically — ops / variants / region / `_doc_path` / spawned
+    carpet all survive. **Drift loads** (from the replay, as before the guard existed) and now
+    `push_warning`s that the hand-edited `instances[]` will be replaced on the next save — HEAD
+    lost that edit silently. A doc with no strokes and no instances also loads but logs that it
+    clears the live session. Nothing is converted here: `carpet_loader.blender_to_godot_pos`
+    remains the ONE Blender→Godot site, and such carpets stay fully usable through it.
+    Pinned by a **two-sided** mutation proof — revert to the broad predicate and the drift row goes
+    red; widen it and the destroy row goes red.
+- **Item 2 — loader strictness, and the emitter mirror that was not actually mirrored.**
+  `carpet_loader` refuses duplicate variant ids (previously last-write-wins, silently rendering the
+  wrong variant's splats) and now requires `yaw`/`scale` explicitly instead of defaulting them;
+  `instances: []` still loads and warns that it CLEARS the global material buffer. Every refusal is
+  atomic (0 nodes parented, `RelightPass` untouched) and no producer-emitted or in-repo carpet
+  regressed. **`carpet_export_core.validate_doc` was NOT symmetric with it** — it read `yaw`/`scale`
+  with defaults, so an instance carrying neither returned no problems and the export wrote the
+  carpet, flipped its sidecar GREEN and printed PASS for a doc the loader then REFUSED, falsifying
+  that function's own "anything this accepts the loader accepts" docstring. Presence is now a
+  `validate_doc` problem, mirroring the loader field for field.
+- **Item 3 — `user://` fixture races, in three harnesses and in product code.** `carpet_perf.gd`'s
+  four scratch paths are PID-suffixed and cleaned up. `splat_studio_smoke.gd` had **zero**
+  per-process suffixing across ~14 paths while item 1's own proof byte-compared through a fixed
+  `_ss_foreign_after.json` — a gate whose fixtures are machine-wide is not evidence. And
+  `splat_studio.gd::_rebuild` (PRODUCT code) funnelled every rebuild through one machine-wide
+  `user://splat_studio_autosave.json`: two concurrent studio sessions cross-loaded each other's
+  carpets, and the harness was **~21% flaky**, with the spurious RED landing inside the very gates
+  this work added. All PID-suffixed; the structural per-process gate now covers product code too.
+  Verified 6/6 and 10/10 concurrent runs clean, zero contamination.
+- Also: `metrics["out"]` reports the resolved path (item 6); several comments/docstrings that
+  asserted things the code did not do were corrected — a false comment is a defect here, and this
+  run produced four of them (two claiming provenance the code cannot know, one claiming structural
+  impossibility, one claiming an authored `studio` block was sufficient for refusal).
+- **Verification:** suite 262 → **281**; `carpet_smoke` / `splat_studio_smoke` / `carpet_perf` /
+  `relight_smoke` / `smoke_test` all PASS; build gate `SMOKE OK`. Every gate mutation-proven. Four
+  independent lenses ran (correctness / fail-closed / regression / end-to-end flow), three of them
+  twice; the orchestrator re-verified the BLOCKER and both MAJOR predicates by hand rather than on
+  report. **Out of scope, untouched:** items 5, 8, 12, 13, notes 9 & 11, and **D11** (owner's
+  convention call). No GDGS, PLY-schema, or `relight.glsl` change.
+
 ## [0.30.1] — 2026-07-28
 - **Fixes two MAJOR findings from a fifth, independent verification round** — the round that closed
   the one gap v0.30.0 shipped with (round 4 had been mutation-proven only by the agent that wrote it).

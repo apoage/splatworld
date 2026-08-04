@@ -109,6 +109,9 @@ func _initialize() -> void:
 	_test_bad_pos(problems)
 	_test_bad_yaw(problems)
 	_test_bad_yaw_scale_types(problems)
+	_test_missing_yaw_scale(problems)   # item 2: REQUIRED, never defaulted
+	_test_duplicate_variant_ids(problems)  # item 2: refused, not last-write-wins
+	_test_empty_instances(problems)     # item 2: loadable, but it LOGS + clears materials
 	_test_null_material(problems)
 
 	# 3) frame gates (task 6): the ONE blender_zup→godot conversion + the godot regression
@@ -384,6 +387,160 @@ func _test_bad_yaw_scale_types(problems: Array[String]) -> void:
 		else:
 			print("[carpet-smoke][%s] wrong-type %s rejected cleanly, atomic OK" % [label, key])
 		parent.free()
+
+
+# (c3) A MISSING yaw / scale must be REFUSED, not defaulted (item 2). The loader used to
+# read `inst.get("yaw", 0.0)` / `inst.get("scale", 1.0)`, so a hand-edited carpet that lost a
+# key rendered a DIFFERENT layout with ok:true and no diagnostic — while BOTH producers
+# refuse to emit such a doc. Non-vacuous in a way "ok is false" alone is not: the fixture
+# instance carries yaw=2.1 / scale=1.7, so under the old defaulting behaviour the load
+# SUCCEEDS and the node lands at yaw 0 / scale 1 — the assertions below then fail on the
+# accept, and the values are printed so the silent-substitution is visible in the log.
+func _test_missing_yaw_scale(problems: Array[String]) -> void:
+	for missing in ["yaw", "scale"]:
+		var inst := {"variant": "a", "pos": [1.0, 0.0, 2.0], "yaw": 2.1, "scale": 1.7}
+		inst.erase(missing)
+		var doc := {
+			"schema": "splat_carpet 1",
+			"frame": "godot",
+			"variants": [{"id": "a", "path": TINY_A}],
+			"instances": [inst],
+		}
+		var json_path := _scratch_json("missing_%s.json" % missing)
+		if not _write_json(json_path, JSON.stringify(doc)):
+			problems.append("[missing-%s] cannot write json" % missing)
+			continue
+		var before_count := RelightPass._material_count
+		var before_ver := RelightPass._material_version
+		var parent := Node3D.new()
+		root.add_child(parent)
+		var result := CarpetLoader.load_carpet(json_path, parent)
+		if result.get("ok", true):
+			problems.append(("[missing-%s] a doc with NO '%s' was ACCEPTED — the value was "
+					+ "silently defaulted, so the carpet renders a layout the author never wrote")
+					% [missing, missing])
+		elif not String(result.get("error", "")).contains(missing):
+			problems.append("[missing-%s] refusal does not name the missing key: %s" % [
+					missing, result.get("error", "")])
+		elif parent.get_child_count() != 0:
+			problems.append("[missing-%s] %d node(s) parented despite rejection" % [
+					missing, parent.get_child_count()])
+		elif RelightPass._material_count != before_count or RelightPass._material_version != before_ver:
+			problems.append("[missing-%s] RelightPass mutated on a rejected load" % missing)
+		else:
+			print("[carpet-smoke][missing-%s] absent '%s' refused (never defaulted), atomic OK" % [
+					missing, missing])
+		parent.free()
+
+
+# (c4) DUPLICATE variant ids must be REFUSED (item 2). They used to resolve last-write-wins,
+# so the doc loaded ok:true and rendered the WRONG variant's splats for that id. Non-vacuous
+# by construction: the two entries point at fixtures with DIFFERENT point counts (TINY_NA vs
+# TINY_NB), so if the refusal is removed the load succeeds and the node binds TINY_B's
+# point_count under id 'a' — which the accept branch reports.
+func _test_duplicate_variant_ids(problems: Array[String]) -> void:
+	var doc := {
+		"schema": "splat_carpet 1",
+		"frame": "godot",
+		"variants": [
+			{"id": "a", "path": TINY_A},
+			{"id": "a", "path": TINY_B},        # SAME id, different splats
+		],
+		"instances": [{"variant": "a", "pos": [0.0, 0.0, 0.0], "yaw": 0.0, "scale": 1.0}],
+	}
+	var json_path := _scratch_json("dupvariant.json")
+	if not _write_json(json_path, JSON.stringify(doc)):
+		problems.append("[dupvariant] cannot write json")
+		return
+	var before_count := RelightPass._material_count
+	var before_ver := RelightPass._material_version
+	var parent := Node3D.new()
+	root.add_child(parent)
+	var result := CarpetLoader.load_carpet(json_path, parent)
+	if result.get("ok", true):
+		var nodes: Array = result.get("nodes", [])
+		var bound := -1
+		if not nodes.is_empty() and (nodes[0] as GaussianSplatNode).gaussian != null:
+			bound = int((nodes[0] as GaussianSplatNode).gaussian.point_count)
+		problems.append(("[dupvariant] duplicate variant id ACCEPTED — id 'a' resolved to the "
+				+ "LAST entry (bound point_count=%d, TINY_A has %d), so every instance of 'a' "
+				+ "renders the wrong variant's splats") % [bound, TINY_NA])
+	elif not String(result.get("error", "")).contains("duplicate"):
+		problems.append("[dupvariant] refusal does not name the duplicate: %s" % result.get("error", ""))
+	elif parent.get_child_count() != 0:
+		problems.append("[dupvariant] %d node(s) parented despite rejection" % parent.get_child_count())
+	elif RelightPass._material_count != before_count or RelightPass._material_version != before_ver:
+		problems.append("[dupvariant] RelightPass mutated on a rejected load")
+	else:
+		print("[carpet-smoke][dupvariant] duplicate variant id refused (not last-write-wins), atomic OK")
+	parent.free()
+
+
+# (c5) `instances: []` stays LOADABLE (item 2 — it is a meaningful "clear the carpet" state)
+# but it OVERWRITES the global material buffer with nothing, so the loader must LOG that.
+# The behaviour is asserted here; the WARNING itself is asserted from pytest against this
+# gate's stderr (test_blender_carpet_export::test_empty_carpet_load_LOGS_a_warning) because
+# GDScript cannot observe its own push_warning.
+func _test_empty_instances(problems: Array[String]) -> void:
+	var doc := {
+		"schema": "splat_carpet 1",
+		"frame": "godot",
+		"variants": [{"id": "a", "path": TINY_A}],
+		"instances": [],
+	}
+	var json_path := _scratch_json("emptyinstances.json")
+	if not _write_json(json_path, JSON.stringify(doc)):
+		problems.append("[empty] cannot write json")
+		return
+	# Bind SOMETHING first, so "the empty carpet cleared the buffer" is observable.
+	var res_a: RelightGaussianResource = RelightPlyLoader.load(TINY_A)
+	if res_a == null or not RelightPass.set_materials_multi([res_a]):
+		problems.append("[empty] could not bind a baseline material buffer")
+		return
+	if RelightPass._material_count <= 0:
+		problems.append("[empty] baseline material buffer is empty — the clear check would be vacuous")
+		return
+	var parent := Node3D.new()
+	root.add_child(parent)
+	var result := CarpetLoader.load_carpet(json_path, parent)
+	if not result.get("ok", false):
+		problems.append("[empty] a zero-instance carpet was REJECTED (it must stay loadable): %s"
+				% result.get("error", "?"))
+	elif parent.get_child_count() != 0:
+		problems.append("[empty] %d node(s) parented for a zero-instance carpet" % parent.get_child_count())
+	elif RelightPass._material_count != 0:
+		problems.append("[empty] zero-instance load left _material_count=%d (it binds an EMPTY "
+				% RelightPass._material_count + "unique-resource list, so the buffer must clear)")
+	else:
+		print("[carpet-smoke][empty] zero-instance carpet loads ok:true, 0 nodes, material buffer cleared (warned) OK")
+	parent.free()
+
+	# ...and the warning must NOT fire for an empty-instances doc that is then REFUSED. The
+	# warning states that loading CLEARED the global material buffer; when the load is
+	# rejected (here by a duplicate variant id, which is checked AFTER `instances`) nothing was
+	# cleared, so claiming it would be a false diagnostic pointing at an innocent doc. The
+	# assertion is in pytest (same reason as above): no warning may name this path. Its
+	# distinctive `emptyrefused` token is what pytest greps for.
+	var refused_doc := {
+		"schema": "splat_carpet 1",
+		"frame": "godot",
+		"variants": [{"id": "a", "path": TINY_A}, {"id": "a", "path": TINY_B}],
+		"instances": [],
+	}
+	var refused_path := _scratch_json("emptyrefused.json")
+	if not _write_json(refused_path, JSON.stringify(refused_doc)):
+		problems.append("[empty] cannot write the refused-doc json")
+		return
+	var rp := Node3D.new()
+	root.add_child(rp)
+	var refused := CarpetLoader.load_carpet(refused_path, rp)
+	if refused.get("ok", true):
+		problems.append("[empty] empty-instances + duplicate variant id was ACCEPTED")
+	elif not String(refused.get("error", "")).contains("duplicate"):
+		problems.append("[empty] refused for the wrong reason: %s" % refused.get("error", ""))
+	else:
+		print("[carpet-smoke][empty] empty-instances doc with a dup variant id is REFUSED (and must NOT warn about clearing) OK")
+	rp.free()
 
 
 # (d) set_materials_multi with a null element must return false and mutate nothing; a valid

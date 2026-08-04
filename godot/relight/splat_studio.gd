@@ -30,6 +30,16 @@ var _ground_y: float = 0.0
 var _doc_path: String = ""
 var _carpet_parent: Node = null            # Node3D that owns the GaussianSplatNodes
 
+# `user://` is ONE directory shared by every Godot process on the machine. This is PRODUCT
+# code (not a test harness), so a fixed scratch name under it is a real cross-instance
+# collision, not just a test-fixture race: two Splat Studio sessions running concurrently
+# (e.g. `splat_studio_smoke.gd` launched twice, or a user session alongside a gate run) wrote
+# through the SAME `user://splat_studio_autosave.json`, and `_rebuild` would then load back
+# whichever process wrote last (or a partial write) — observed as `[carpet] user://
+# splat_studio_autosave.json: not a JSON object` failures inside `_rebuild`'s own load_carpet
+# call. PID-suffixing makes that structurally impossible; see `_rebuild` below.
+var _pid: int = OS.get_process_id()
+
 # Tool state.
 var _active_tool: String = "fill"
 
@@ -238,18 +248,129 @@ func save_to(path: String) -> bool:
 	return true
 
 
+# Adopts a saved doc as this session.
+#
+# THE STUDIO REFUSES ONLY WHAT LOADING IT WOULD ACTIVELY DESTROY. That is narrower than "a
+# doc whose instances[] this editor can REPLAY" — an authored `studio` block is NECESSARY for
+# a doc to be replayable at all, but it is NOT SUFFICIENT for `load_from` to refuse on any
+# mismatch (round-3 correction: an earlier cut of this function refused on ANY
+# `integrity == false`, which caught real drift too and made the guard a hard version-lock —
+# see the DRIFT paragraph below). Two independent ways a doc fails the real predicate, both
+# refused HERE (return false, mutate nothing — ops / variants / region / _doc_path / the
+# spawned carpet all survive), because this is the function where the destruction actually
+# happened:
+#   1. HEADER (`ScatterCore.doc_header_error`): a `frame:"blender_zup"` carpet (what
+#      blender/splat_carpet_export.py emits) used to load ok=true with ALL of its instances
+#      dropped and its Blender-frame region adopted, so the next save re-emitted
+#      `{"frame":"godot","instances":[]}` over the author's real carpet — a frame-lying
+#      empty document. `open_doc` refuses this one outright; the re-check below keeps this
+#      entry point fail-closed on its own terms, as the SAME predicate, not a second policy.
+#   2. EMPTY REPLAY vs NON-EMPTY saved instances[]: a GODOT-frame INSTANCES-ONLY carpet — the
+#      shape `carpet_perf` writes and a human hand-authors — has a flawless header and no
+#      `studio` block, so its replay is honestly empty. Reproduced on a real 9-instance
+#      `perf_carpet_budget.instances.json`: `load_from` returned true, spawned 0 children,
+#      ZEROED the author's live session (ops 2 -> 0, children 5 -> 0, materials 5 -> 0)
+#      before any save, and `save_to` over the same path then wrote `instances: []`. THIS is
+#      the actual harm — nothing to replay, so every saved instance is dropped and an empty
+#      carpet gets written back over the file.
+#
+# DRIFT IS NOT THIS DESTROY, AND NOW LOADS: a doc this editor itself authored (a real `studio`
+# block, replaying to a NON-EMPTY instance list) whose saved `instances[]` was hand-edited
+# afterward and now disagrees with the replay (e.g. one `instances[0].pos` nudged in the file)
+# used to be refused too — `integrity` is false there, same as case 2 — even though the replay
+# is real and `_rebuild()` reconstructs the correct carpet from it; nothing is dropped. That
+# over-refusal made every previously-saved studio doc unopenable the day `apply_ops` /
+# `fill_region` / the RNG changed. This case now loads (ops/children restored from the
+# replay, exactly as at HEAD before the integrity guard existed) but `push_warning`s that the
+# saved instances[] disagrees with the strokes and will be REPLACED by the replay next time
+# this session saves — HEAD lost that hand-edit silently; this does not.
+#
+# A THIRD shape passes both refusals above and still clears a live session: a doc with NO
+# `studio` block AND NO `instances` key at all (or `instances: []`) — e.g.
+# `{"schema":"splat_carpet 1","frame":"godot","variants":[...]}`. There the replay is honestly
+# empty (no strokes to replay) and the saved side defaults to `[]` too (`Dictionary.get`'s
+# default for an ABSENT key), so `_instances_match([], [])` is true and `integrity` is true —
+# correctly, this doc is not lying about anything, unlike case 2. But adopting it still zeros
+# whatever session was live (ops/children/materials -> 0, region -> {}), same as loading a
+# genuinely empty carpet through `carpet_loader` (which warns on `instances: []` for the same
+# reason). This is NOT refused — refusing would also reject a legitimately empty studio
+# session (an author who fills, undoes back to nothing, and saves) — but it IS logged below,
+# below the header+empty-replay gate, so the loud case stays this function's refusal and the
+# quiet-but-real one at least isn't silent.
+#
+# THIS IS NOT A CAPABILITY REGRESSION relative to HEAD, and it RESTORES a capability the
+# integrity-broad cut of this function removed. The studio never could EDIT a foreign
+# instances-only carpet (case 2) — it silently destroyed it (nothing in that document
+# survives a round-trip through the op model, because there are no ops) — refusing THAT is
+# the honest behaviour, and such carpets are still fully usable through
+# `carpet_loader.load_carpet` (which also converts a `blender_zup` one, the ONE conversion
+# site; nothing is converted here). A doc with a real, replayable `studio` block (the DRIFT
+# case) is exactly what this editor authors and re-opens every session — refusing it on any
+# byte-level disagreement with a hand-edited `instances[]` was the bug this round fixes.
+#
+# NOT ATOMIC BEYOND THIS POINT, and deliberately not claimed to be: the two refusals above
+# happen before any mutation, but a doc that PASSES them and then fails to rebuild (e.g. an
+# unresolvable variant) has already adopted ops/variants/region/_doc_path and returns false.
+# That is pre-existing behaviour; the guarantee scoped here is the header+empty-replay refusal.
 func load_from(path: String) -> bool:
 	var opened := ScatterCore.open_doc(path)
 	if not bool(opened.get("ok", false)):
+		push_error("[splat-studio] refusing to load %s: %s" % [path, opened.get("error", "?")])
 		return false
 	var doc: Dictionary = opened["doc"]
+	var header_err := ScatterCore.doc_header_error(doc)
+	if not header_err.is_empty():
+		push_error("[splat-studio] refusing to load %s: %s" % [path, header_err])
+		return false
+	if not bool(opened.get("integrity", false)):
+		# `integrity == false` covers TWO different predicates (see the function header):
+		# an EMPTY replay against a NON-EMPTY saved instances[] (the actual destroy — every
+		# saved instance would be dropped and an empty carpet written back), and DRIFT (a
+		# real, non-empty replay that merely disagrees with a hand-edited instances[] — the
+		# replay is real, nothing is dropped). Only the first is refused; the second loads,
+		# warned. Hostile-input safe: `instances` may be any Variant, so size it only if it
+		# is an Array (-1 = "not even a list", which cannot be a "non-empty instances[]").
+		var doc_instances = doc.get("instances", [])
+		var n_doc := (doc_instances as Array).size() if (doc_instances is Array) else -1
+		var replayed_v = opened.get("replayed", [])
+		var replayed_list: Array = replayed_v if (replayed_v is Array) else []
+		if replayed_list.is_empty() and n_doc > 0:
+			push_error(("[splat-studio] refusing to load %s: its studio block (if any) replays "
+					+ "to ZERO strokes but the saved instances[] holds %d — opening it would "
+					+ "drop all of them and save an empty carpet back over the file. Load it "
+					+ "with carpet_loader.gd instead") % [path, n_doc])
+			return false
+		# DRIFT: a real, non-empty replay that disagrees with the saved instances[] (this
+		# editor's own doc, hand-edited afterward — e.g. one instance's `pos` nudged in the
+		# file while the `studio` block was left untouched). Nothing is dropped: _ops below
+		# is restored from the replayable strokes and the carpet rebuilds correctly from
+		# them. But `_rebuild()`/`save_to()` always re-derive instances[] from _ops, so the
+		# saved instances[] the user hand-edited is about to be silently overwritten the next
+		# time this session saves — warn so that isn't silent (HEAD lost it without a trace).
+		push_warning(("[splat-studio] %s: saved instances[] (%d) disagrees with the replayed "
+				+ "studio strokes (%d) — loading proceeds from the strokes; the saved "
+				+ "instances[] will be REPLACED by the replay next time this session saves")
+				% [path, n_doc, replayed_list.size()])
 	# Defensive top-level reads: a hostile/hand-edited doc may have any of these
 	# present-but-wrong-typed, and Dictionary.get returns the STORED value (not the
 	# default) when the key exists — coerce every one so a typed assign can't SCRIPT-ERROR.
 	var studio_v = doc.get("studio", {})
 	var studio: Dictionary = studio_v if (studio_v is Dictionary) else {}
 	var strokes_v = studio.get("strokes", [])
-	_ops = strokes_v if (strokes_v is Array) else []
+	var strokes: Array = strokes_v if (strokes_v is Array) else []
+	# The third shape from the header comment above: no `studio` block (or an empty
+	# `studio.strokes`) passes the integrity check honestly (an empty replay matches a
+	# defaulted-empty `instances`), so it is not refused — but adopting it CLEARS whatever
+	# session is currently live, and used to do so without a single diagnostic. Only worth
+	# logging when it actually clears something (opening an empty doc into an already-empty
+	# session is a no-op, not a destructive event).
+	var prior_ops := _ops.size()
+	var prior_children := _carpet_parent.get_child_count() if _carpet_parent != null else 0
+	if strokes.is_empty() and (prior_ops > 0 or prior_children > 0):
+		push_warning(("[splat-studio] %s: doc has no editable strokes (no `studio` block, or "
+				+ "an empty one) — loading it CLEARS the current session (ops %d -> 0, "
+				+ "%d spawned children go away)") % [path, prior_ops, prior_children])
+	_ops = strokes
 	_master_seed = ScatterCore._int(studio.get("master_seed", _master_seed), _master_seed)
 	# Palette is whatever the doc declares; re-cache point_counts (guarded: missing
 	# path / dup id / @tool editor load — see _normalize_variants).
@@ -289,7 +410,10 @@ func _rebuild() -> bool:
 	# (datasets/ / assets/raw/ / photoscan), and committing a stroke must not overwrite
 	# it. (save_doc refuses protected roots regardless, as belt-and-suspenders.) The
 	# user's chosen save location is written ONLY by the explicit save_to() call.
-	var path := "user://splat_studio_autosave.json"
+	# PID-suffixed (see the `_pid` declaration above): `user://` is shared machine-wide, and
+	# every rebuild in every live session funnels through this one line, so a fixed name here
+	# was a real concurrent-session collision, not a hypothetical one.
+	var path := "user://splat_studio_%d_autosave.json" % _pid
 	if not ScatterCore.save_doc(doc, path):
 		push_error("[splat-studio] could not save session doc to %s" % path)
 		_update_panel_info()

@@ -560,14 +560,71 @@ static func save_doc(doc: Dictionary, path: String) -> bool:
 	return true
 
 
+# ─── HEADER VALIDATION (half of "the studio only edits what it can RE-EMIT") ─────
+# Returns "" if `doc`'s HEADER is one this module can round-trip, else the reason. The
+# header is only half the predicate: the other half is `open_doc`'s `integrity` (can the
+# doc's instances[] be REPLAYED from its strokes), and `SplatStudio.load_from` requires
+# both. A doc can carry a perfect `godot` header and still be uneditable — that is exactly
+# the instances-only carpet case documented on `open_doc`.
+#
+# THE STUDIO IS A GODOT-FRAME EDITOR. build_doc/save_doc always stamp
+# schema==SCHEMA + frame==FRAME ("godot"), and every op the studio edits carries
+# Godot-frame numbers. So a doc in ANY other frame is not something it can open —
+# it is something it can only DESTROY, and it used to do exactly that:
+# `frame:"blender_zup"` (the shape blender/splat_carpet_export.py emits) loaded ok=true,
+# dropped ALL of its instances (they live in `instances[]`, not in a `studio` block the
+# studio can replay), adopted its BLENDER-frame `region` verbatim, and the next save
+# re-emitted `{"frame":"godot","instances":[],"region":<blender-frame>}` — an empty carpet
+# MISLABELLED as the Godot frame, written over the author's real one.
+#
+# So the refusal is fail-closed BY FRAME, not by convertibility: converting a
+# `blender_zup` doc is `carpet_loader.gd`'s job and hers alone (CLAUDE.md: exactly ONE
+# Blender→Godot conversion site, in `carpet_loader.blender_to_godot_pos`). Adding a
+# conversion here would be the forbidden SECOND site, so a foreign-frame doc is refused,
+# never converted. `carpet_loader.load_carpet` still loads and converts it — the studio
+# just cannot EDIT it.
+#
+# Hostile-input safe: stringified with `str()`, NOT the `String()` constructor — `String(5)`
+# / `String(["godot"])` raise "Nonexistent 'String' constructor" (a SCRIPT ERROR, and the
+# check then let the doc through), while `str()` accepts every Variant and yields something
+# that simply is not SCHEMA/FRAME. So absent AND wrong-typed keys refuse like any other
+# mismatch.
+static func doc_header_error(doc: Dictionary) -> String:
+	var got_schema := str(doc.get("schema", ""))
+	if got_schema != SCHEMA:
+		return "schema '%s' != '%s'" % [got_schema, SCHEMA]
+	var got_frame := str(doc.get("frame", ""))
+	if got_frame != FRAME:
+		return ("frame '%s' != '%s' — this editor reads and RE-EMITS %s-frame docs only; "
+				+ "opening a foreign-frame carpet would drop its instances and save it back "
+				+ "mislabelled. Load it with carpet_loader.gd (the ONE conversion site) "
+				+ "instead") % [got_frame, FRAME, FRAME]
+	return ""
+
+
 # Reads a saved doc and INTEGRITY-CHECKS it: replays studio.strokes via apply_ops and
 # confirms the replayed instances byte-match the saved flat instances[] (catches a
 # hand-edited doc where strokes and instances drifted out of sync). Returns:
 #   {"ok":bool, "error":String, "doc":Dictionary, "replayed":Array, "integrity":bool}
 # Malformed JSON / non-object / malformed studio structure -> {ok:false, error:...}
-# (never a SCRIPT ERROR). A doc with NO studio block (a hand-authored instances.json)
-# is trivially integral (replayed == []). A doc whose studio.strokes replay disagrees
-# with the saved instances[] -> {ok:true, integrity:false}.
+# (never a SCRIPT ERROR). A doc whose studio.strokes replay disagrees with the saved
+# instances[] -> {ok:true, integrity:false}.
+#
+# `integrity` IS THE REPLAYABILITY PREDICATE, and it is computed the same way on every
+# path — including the no-`studio` / no-`strokes` paths, where the replay is simply EMPTY.
+# It used to be hardcoded `true` there ("a hand-authored instances.json is trivially
+# integral"), which was the item-1 destroy wearing a different hat: a GODOT-frame
+# instances-only carpet (what carpet_perf emits and what a human hand-authors) sailed
+# through the header check, reported `integrity:true` for an empty replay against a
+# 9-element `instances[]`, and SplatStudio.load_from then adopted it — dropping every
+# instance and re-emitting `instances: []` over the author's file. An empty replay does not
+# match a non-empty instances[], so honest integrity is `false` there and load_from refuses.
+# open_doc itself stays a READER (still ok:true) — it is a diagnostic, and its callers
+# decide; the refusal lives at the entry point that mutates.
+#
+# FAILS CLOSED on a header it cannot re-emit (see doc_header_error): a wrong/absent
+# `schema` or a non-`godot` `frame` returns {ok:false} with an EMPTY doc, so no caller can
+# adopt any part of a document this module would corrupt on save.
 static func open_doc(path: String) -> Dictionary:
 	var f := FileAccess.open(path, FileAccess.READ)
 	if f == null:
@@ -578,15 +635,27 @@ static func open_doc(path: String) -> Dictionary:
 	if parsed == null or not (parsed is Dictionary):
 		return {"ok": false, "error": "%s: not a JSON object" % path, "doc": {}, "replayed": [], "integrity": false}
 	var doc: Dictionary = parsed
+	# FAIL CLOSED before anything is handed back: a header this module cannot re-emit is a
+	# silent-destroy path, not a load. Refuse LOUDLY and return an EMPTY doc.
+	var header_err := doc_header_error(doc)
+	if not header_err.is_empty():
+		push_error("[scatter] refusing to open %s: %s" % [path, header_err])
+		return {"ok": false, "error": "%s: %s" % [path, header_err], "doc": {},
+				"replayed": [], "integrity": false}
+	# NO studio block / NO strokes: the replay is EMPTY, and `integrity` reports that
+	# honestly (empty replay vs the saved instances[]) instead of asserting true. See the
+	# `integrity` note above — hardcoding true here was the live silent-destroy path.
 	var studio_v = doc.get("studio", null)
 	if studio_v == null:
-		return {"ok": true, "error": "", "doc": doc, "replayed": [], "integrity": true}
+		return {"ok": true, "error": "", "doc": doc, "replayed": [],
+				"integrity": _instances_match([], doc.get("instances", []))}
 	if not (studio_v is Dictionary):
 		return {"ok": false, "error": "%s: 'studio' is not an object" % path, "doc": {}, "replayed": [], "integrity": false}
 	var studio: Dictionary = studio_v
 	var ops_v = studio.get("strokes", null)
 	if ops_v == null:
-		return {"ok": true, "error": "", "doc": doc, "replayed": [], "integrity": true}
+		return {"ok": true, "error": "", "doc": doc, "replayed": [],
+				"integrity": _instances_match([], doc.get("instances", []))}
 	if not (ops_v is Array):
 		return {"ok": false, "error": "%s: studio.strokes is not an array" % path, "doc": {}, "replayed": [], "integrity": false}
 	var ops: Array = ops_v
