@@ -56,6 +56,15 @@
     "halt_after_failures": 3
   },
 
+  "models": {
+    "_note": "Owner call 2026-08-04: run the fan-out on sonnet, escalate to opus only when a task fails. Values are Agent-tool model names. Delete this block to have every subagent inherit the armed session's model.",
+    "implementer": "sonnet",
+    "judge": "sonnet",
+    "flow_verifier": "sonnet",
+    "visual_judge": "sonnet",
+    "escalate_to": "opus"
+  },
+
   "verification": {
     "risk_tiers": {
       "low": ["judge:correctness"],
