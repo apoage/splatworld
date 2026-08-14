@@ -156,9 +156,29 @@ static func load_carpet(json_path: String, parent: Node) -> Dictionary:
 		return _err("%s: not a JSON object" % json_path)
 	var doc: Dictionary = parsed
 
-	if String(doc.get("schema", "")) != SCHEMA:
-		return _err("%s: schema '%s' != '%s'" % [json_path, doc.get("schema", ""), SCHEMA])
-	var frame := String(doc.get("frame", ""))
+	# TYPE GUARD + `str(...)` (NOT the `String()` constructor). Two layers defend every
+	# doc-controlled String field (schema/frame/id/path/variant):
+	#   1. TYPE GUARD: a present-but-non-string value is refused HERE with a clean message naming
+	#      the field + bad type, BEFORE any coercion. This closes the Python-vs-Godot str()
+	#      divergence (`validate_doc` mirrors it field-for-field): Python str(True)="True" /
+	#      str({})="{}" / str(None)="None" vs Godot str(true)="true" / str({})="{  }" /
+	#      str(null)="<null>". Without it a hand-authored doc with a non-string id that coerces to
+	#      a matching variant loaded ok:true here while the Python validator (str()-coercing the
+	#      same value differently) also accepted it — green sidecar, unloadable carpet. With the
+	#      guard neither validator ever str()-coerces a non-string, so the two cannot diverge.
+	#   2. `str(...)` (NOT `String()`): `String({})` RAISES `Invalid call 'String' constructor`
+	#      and ABORTS load_carpet (caller fails closed by accident with NO diagnostic). `str()`
+	#      safely stringifies; with the type guard above it only ever sees a String (a no-op),
+	#      kept for coherence so a partial revert cannot crash on a dict-valued variant id.
+	var schema_val = doc.get("schema", "")
+	if not (schema_val is String):
+		return _err("%s: 'schema' must be a string, got %s" % [json_path, type_string(typeof(schema_val))])
+	if str(schema_val) != SCHEMA:
+		return _err("%s: schema '%s' != '%s'" % [json_path, schema_val, SCHEMA])
+	var frame_val = doc.get("frame", "")
+	if not (frame_val is String):
+		return _err("%s: 'frame' must be a string, got %s" % [json_path, type_string(typeof(frame_val))])
+	var frame := str(frame_val)
 	if frame != FRAME_GODOT and frame != FRAME_BLENDER:
 		return _err("%s: frame '%s' unsupported (need '%s' or '%s')" % [json_path, frame, FRAME_GODOT, FRAME_BLENDER])
 	# The ONE conversion switch (see the FRAME block in the file header). frame=="godot"
@@ -181,12 +201,16 @@ static func load_carpet(json_path: String, parent: Node) -> Dictionary:
 	for v in variants:
 		if not (v is Dictionary) or not v.has("id") or not v.has("path"):
 			return _err("%s: variant entry missing 'id'/'path'" % json_path)
-		var decl_id := String(v["id"])
+		if not (v["id"] is String):
+			return _err("%s: variant 'id' must be a string, got %s" % [json_path, type_string(typeof(v["id"]))])
+		if not (v["path"] is String):
+			return _err("%s: variant 'path' must be a string, got %s" % [json_path, type_string(typeof(v["path"]))])
+		var decl_id := str(v["id"])
 		if variant_path.has(decl_id):
 			return _err(("%s: duplicate variant id '%s' — each id must map to exactly ONE "
 					+ "path (a second entry used to win silently, rendering the wrong "
 					+ "variant's splats for every instance of that id)") % [json_path, decl_id])
-		variant_path[decl_id] = String(v["path"])
+		variant_path[decl_id] = str(v["path"])
 
 	# ---- VALIDATION PASS: resolve + validate EVERY instance. No add_child, no
 	# RelightPass mutation. Builds an in-memory spawn plan + first-seen unique list. ----
@@ -198,7 +222,10 @@ static func load_carpet(json_path: String, parent: Node) -> Dictionary:
 	for inst in instances:
 		if not (inst is Dictionary):
 			return _err("%s: instance is not an object" % json_path)
-		var vid := String(inst.get("variant", ""))
+		var variant_val = inst.get("variant", "")
+		if not (variant_val is String):
+			return _err("%s: instance 'variant' must be a string, got %s" % [json_path, type_string(typeof(variant_val))])
+		var vid := str(variant_val)
 		if not variant_path.has(vid):
 			return _err("%s: instance references unknown variant '%s'" % [json_path, vid])
 

@@ -1,3 +1,23 @@
+> **STATUS (2026-08-14): RESIDUALS SHIPPED as v0.32.0** — items **A** (`carpet_loader.gd`
+> `String()`→`str()` crash fix + TYPE GUARD), **6** (realpath metrics-out gate), **8**
+> (`--allow-shortfall` opt-in + `shortfall` sidecar field), **5** (Blender operator `region`
+> block). Suite 281 → **298**; 5/5 Godot smokes PASS; build gate `SMOKE OK`. The adversarial
+> panel (correctness + fail-closed + regression + flow-verifier) returned no BLOCKER/MAJOR; its
+> 2 MINORs (a `str({})` comment typo; a Python↔Godot `str()` mirror gap that let `validate_doc`
+> accept a non-string id the loader refused) were FIXED by a TYPE GUARD in both validators.
+> **REMAINDERS still OPEN:** items 12/13 + notes 9/11 (documented standing notes, not code);
+> D11 (owner call). **NEW seed:** the same `String()`-on-doc hazard class also lives in
+> `scatter_core.gd` / `splat_studio.gd` (item A was loader-scoped per the queue) — a future task.
+> **Two process incidents disclosed:** (1) a panel judge's in-tree mutation proof reverted
+> `carpet_loader.gd` mid-panel and wasn't restored — caught via the stop_gate's file-count drop
+> 6→5, restored by hand, `git diff --stat` re-verified; new discipline = re-check tree integrity
+> after every panel round. (2) the fix implementer hit an API usage limit mid-MINOR-pass; the
+> orchestrator completed + verified directly (the loader-side mutation proof IS the gate, by
+> construction). See CHANGELOG [0.32.0] + `.dark-factory/verdicts/current.json`. The v0.31.0
+> banner below remains authoritative for items 1/2/3/10.
+
+---
+
 > **STATUS (2026-08-04): SHIPPED as v0.31.0** — items **1, 2, 3, 10** only, after **three fix
 > cycles**. Suite 262 → **281**; `carpet_smoke` / `splat_studio_smoke` / `carpet_perf` /
 > `relight_smoke` / `smoke_test` PASS; build gate `SMOKE OK`; 6/6 + 10/10 concurrent studio smokes

@@ -242,6 +242,12 @@ def _parse_args(args):
     p.add_argument("--scale-range", default="1,1", help="min,max uniform scale")
     p.add_argument("--min-dist", type=float, default=0.0,
                    help="minimum spacing between instances (0 = off)")
+    p.add_argument("--allow-shortfall", action="store_true", default=False,
+                   help="opt-in escape hatch: a saturated scatter (shortfall > 10%%) is "
+                        "RECORDED in the sidecar but does NOT fail the export — for a "
+                        "deliberate high-density author who will cull later. Default (unset) "
+                        "is the strict behaviour (fail). NOT a UI operator field: the operator "
+                        "stays strict; this is a power-user CLI control")
     p.add_argument("--godot-project", default=None,
                    help="Godot project dir; variants under it are emitted as res:// "
                         "paths (default: <repo>/godot)")
@@ -340,6 +346,7 @@ def main(args=None):
             instances, reg, ns.out, region=region,
             frame=core.FRAME_BLENDER, proxy_size=ns.proxy_size,
             requested_count=ns.count,
+            allow_shortfall=ns.allow_shortfall,
             # the scatter's own inputs, so the carpet is reproducible from its sidecar and a
             # silently-degrading parameter leaves evidence (see core.scatter_params)
             scatter=core.scatter_params(ns.seed, ns.min_dist, yaw_range, scale_range))
@@ -443,8 +450,22 @@ def _ui_classes():
                 if not instances:
                     raise ExportAbort("no tagged proxies found (use Add Splat Proxy, or "
                                       "set the '%s' custom property)" % core.PROP_VARIANT)
+                # Derive `region` from the proxies' bounding box so operator output carries the
+                # SAME authoring-metadata block the CLI always writes (line ~340). Blender is
+                # Z-up, so the ground plane is XY: min/max over the proxies' XY locations, and
+                # `ground_y` = the MINIMUM proxy Z (the lowest proxy — the honest "ground" when
+                # proxies are placed at varying heights, e.g. on a slope). Kept in BLENDER frame
+                # (the doc's declared frame is blender_zup; `region` is authoring metadata in the
+                # doc's frame — see core.make_region's FRAME NOTE). The loader does not consume
+                # `region` today, so this is harmless at load but makes operator/CLI output
+                # interchangeable.
+                xs = [float(i["pos"][0]) for i in instances]
+                ys = [float(i["pos"][1]) for i in instances]
+                zs = [float(i["pos"][2]) for i in instances]
+                region = core.make_region((min(xs), min(ys)), (max(xs), max(ys)), min(zs))
                 metrics = core.export_instances(
                     instances, reg, path,
+                    region=region,
                     frame=core.FRAME_BLENDER, proxy_size=self.proxy_size)
             except (core.ExportError, ExportAbort) as exc:
                 self.report({"ERROR"}, str(exc))

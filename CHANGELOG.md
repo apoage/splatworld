@@ -5,6 +5,45 @@ All notable changes. Versions are bumped by the dark-factory release ritual
 
 ## [Unreleased]
 
+## [0.32.0] — 2026-08-14
+Carpet-contract hardening RESIDUALS (`tasks/2026-07-27-carpet-contract-hardening.md`, queue
+row #1). Four items, each with a mutation-provable gate; suite 281 → **298**; all five Godot
+smokes PASS; build gate `SMOKE OK`. The adversarial panel (correctness + fail-closed +
+regression + flow-verifier) returned no BLOCKER/MAJOR; its 2 MINORs (a `str({})` comment typo +
+a Python↔Godot `str()` mirror gap) were fixed in one pass.
+
+- **Item A — `carpet_loader.gd` `String()`→`str()` crash fix, hardened to a TYPE GUARD.**
+  `String({})` raises a hard SCRIPT ERROR that aborted `load_carpet` with no diagnostic on a
+  wrong-typed header (`"schema": {}`, `"frame": []`). All five doc-controlled sites
+  (schema/frame/id/path/variant) now use `str()` AND refuse a present-but-non-string value BY
+  TYPE. The type guard closes a second hole the fail-closed lens found: Python `str(True)`=
+  `"True"` vs Godot `str(true)`=`"true"` (and `{}`/`null`) diverge, so `validate_doc` could
+  accept a non-string id the loader refused — a green sidecar for an unloadable carpet. Both
+  validators now reject non-string identity fields by type before coercing, keeping
+  `validate_doc`'s "anything this accepts the loader accepts" claim true. Gates:
+  `carpet_smoke::_test_wrong_typed_header` + `_test_wrong_typed_identity` (bool cases that
+  str()-coerce to a matching id) + a structural text-gate.
+- **Item 6 — realpath metrics-out gate.** `build_metrics` already reported
+  `"out": os.path.realpath(out_path)` (shipped v0.31.0); this adds the missing test through a
+  symlinked directory (asserts the resolved path, not the lexical `abspath` spelling).
+- **Item 8 — `--allow-shortfall` opt-in.** A saturated scatter (shortfall > 10%) still
+  hard-fails by default; with `--allow-shortfall` it is RECORDED in a new sidecar `shortfall`
+  field and the carpet writes. CLI-only (the UI operator stays strict). The flag gates ONLY the
+  shortfall problem — a doc broken for any other reason still fails.
+- **Item 5 — Blender UI operator emits a `region` block.** Derived from the proxies' bounding
+  box (min/max XY, `ground_y` = min Z), so operator and CLI output are interchangeable. The
+  loader ignores `region` today (authoring metadata).
+
+**Two process incidents, disclosed:** (1) a panel judge's in-tree mutation proof reverted
+`carpet_loader.gd` mid-panel and wasn't restored (caught via the stop_gate's file-count drop
+6→5; restored by hand; `git diff --stat` re-verified identical to the implementer). New
+discipline: re-check tree integrity after every panel round; mutation proofs run on copies, not
+the shared tree. (2) the fix-pass implementer hit an API usage limit mid-pass; the orchestrator
+completed + verified the MINOR fix directly (the loader-side mutation proof IS the gate, by
+construction). **Not done:** items 12/13 + notes 9/11 remain documented standing notes; D11 is
+the owner's call. The same `String()`-on-doc hazard class exists in `scatter_core.gd` /
+`splat_studio.gd` (item A was loader-scoped) — seeded as a future task.
+
 ## [0.31.0] — 2026-08-04
 Carpet-contract hardening: the scoped run took items **1, 2, 3, 10** of
 `tasks/2026-07-27-carpet-contract-hardening.md`. It needed **three fix cycles** — the first cut

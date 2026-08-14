@@ -539,6 +539,17 @@ def test_ui_operator_exports_and_rejects_non_uniform_scale(tmp_path):
         {"variant": "b", "pos": [-3.0, 4.0, 0.0], "yaw": pytest.approx(-0.25),
          "scale": pytest.approx(2.0), "seed": 22},
     ]
+    # Item 5: the operator must emit a `region` block derived from the proxies' bounding box
+    # (the CLI always writes one; this makes operator/CLI output interchangeable). Proxies at
+    # a:(1,2,0) and b:(-3,4,0) -> XY bounds [(-3,2),(1,4)], ground_y = min Z = 0.0. Mutation
+    # proof: drop the region derivation in execute() -> this assertion fails (no region key).
+    assert "region" in doc, "operator-emitted doc has no region block (item 5 regressed)"
+    region = doc["region"]
+    assert set(region) == {"min", "max", "ground_y"}
+    assert region["min"] == [pytest.approx(-3.0), pytest.approx(2.0)], region
+    assert region["max"] == [pytest.approx(1.0), pytest.approx(4.0)], region
+    assert math.isfinite(region["ground_y"]), region
+    assert core.validate_doc(doc, {"a": va, "b": vb}) == []
     assert not out_bad.exists(), "a rejected export must write nothing"
 
 
@@ -926,6 +937,31 @@ def test_cli_sidecar_is_strictly_parseable_json(tmp_path):
         assert "NaN" not in raw and "Infinity" not in raw, (path.name, raw[:400])
         json.loads(raw, parse_constant=_reject)
     assert json.loads(_side(out).read_text())["proxy_size"] == 1.25
+
+
+def test_carpet_loader_does_not_use_String_constructor_on_doc_controlled_values():
+    """FAST structural supplement to carpet_smoke.gd::_test_wrong_typed_header (the behavioral
+    gate). The `String()` constructor RAISES `Invalid call 'String' constructor` on a
+    Dictionary/Array and ABORTS `load_carpet`, so a malformed header (`"schema": {}`,
+    `"frame": []`) crashed with NO diagnostic — callers failed closed by accident with an empty
+    dict. `str(...)` stringifies safely. Every doc-controlled String() site in load_carpet must
+    use str(); this catches a regression in SECONDS (no Godot boot), while the behavioral gate
+    is the real proof. Mirrors the project's existing text-as-structural-gate pattern
+    (see `_assert_every_user_path_is_per_process`)."""
+    src = (GODOT_PROJECT / "relight" / "carpet_loader.gd").read_text()
+    doc_controlled = [
+        r'String\(\s*doc\.get\(\s*"schema"',
+        r'String\(\s*doc\.get\(\s*"frame"',
+        r'String\(\s*v\[\s*"id"\s*\]',
+        r'String\(\s*v\[\s*"path"\s*\]',
+        r'String\(\s*inst\.get\(\s*"variant"',
+    ]
+    hits = [pat for pat in doc_controlled if re.search(pat, src)]
+    assert not hits, (
+        "carpet_loader.gd uses the String() constructor on doc-controlled value(s) %s — a "
+        "malformed header (e.g. '\"schema\": {}') RAISES and aborts load_carpet with no "
+        "diagnostic. Use str() instead (carpet_smoke::_test_wrong_typed_header is the "
+        "behavioral gate)" % hits)
 
 
 def test_expected_conversion_matches_the_loader_docstring():

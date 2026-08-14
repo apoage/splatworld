@@ -552,6 +552,13 @@ def validate_doc(doc: Any, variant_disk_paths: dict | None = None) -> list:
     `scale` PRESENT — the loader requires them explicitly rather than defaulting — each a
     finite number, scale > 0), so anything this accepts the loader accepts.
 
+    The doc-controlled identity fields (schema/frame/variant id/variant path/instance variant)
+    are additionally TYPE-GUARDED on both sides: a present-but-non-string value is refused by
+    TYPE (isinstance str here, `is String` in the loader) before str()-coercion. This closes the
+    Python-vs-Godot str() divergence (str(True)="True" vs str(true)="true", str({})="{}" vs
+    "{  }") that previously let this validator accept a doc the loader refused — keeping the
+    "anything this accepts the loader accepts" claim true for non-string-typed identities.
+
     The presence rows are not decoration: while they were missing, this validator returned
     [] for an instance carrying neither `yaw` nor `scale`, so the export wrote the carpet,
     flipped its sidecar GREEN and printed PASS for a doc the loader then REFUSED. Every row
@@ -566,10 +573,23 @@ def validate_doc(doc: Any, variant_disk_paths: dict | None = None) -> list:
     if not isinstance(doc, dict):
         problems.append("doc is not an object")
         return problems
-    if doc.get("schema") != SCHEMA:
-        problems.append(f"schema {doc.get('schema')!r} != {SCHEMA!r}")
+    # TYPE GUARD on the doc-controlled identity fields (schema/frame/id/path/variant): refuse a
+    # present-but-non-STRING value by TYPE, naming the field, BEFORE str()-coercing — mirroring
+    # carpet_loader.gd's type guard field-for-field. This closes the Python-vs-Godot str()
+    # divergence (Python str(True)="True" / str({})="{}" / str(None)="None" vs Godot
+    # str(true)="true" / str({})="{  }" / str(null)="<null>"): neither validator ever calls str()
+    # on a non-string, so the two languages cannot disagree on what a malformed id coerces to.
+    # The elif (not the bare old `!= SCHEMA`) catches absent schema (None) and wrong-string
+    # schema; the if catches present-but-non-string without the str()-divergence path firing.
+    _schema_val = doc.get("schema")
+    if _schema_val is not None and not isinstance(_schema_val, str):
+        problems.append(f"'schema' must be a string, got {type(_schema_val).__name__}")
+    elif _schema_val != SCHEMA:
+        problems.append(f"schema {_schema_val!r} != {SCHEMA!r}")
     frame = doc.get("frame")
-    if frame not in FRAMES:
+    if frame is not None and not isinstance(frame, str):
+        problems.append(f"'frame' must be a string, got {type(frame).__name__}")
+    elif frame not in FRAMES:
         problems.append(f"frame {frame!r} not one of {FRAMES}")
 
     variants = doc.get("variants")
@@ -580,6 +600,12 @@ def validate_doc(doc: Any, variant_disk_paths: dict | None = None) -> list:
         for i, v in enumerate(variants):
             if not isinstance(v, dict) or "id" not in v or "path" not in v:
                 problems.append(f"variants[{i}] missing 'id'/'path'")
+                continue
+            if not isinstance(v["id"], str):
+                problems.append(f"variants[{i}] 'id' must be a string, got {type(v['id']).__name__}")
+                continue
+            if not isinstance(v["path"], str):
+                problems.append(f"variants[{i}] 'path' must be a string, got {type(v['path']).__name__}")
                 continue
             vid = str(v["id"])
             if vid in known:
@@ -619,9 +645,13 @@ def validate_doc(doc: Any, variant_disk_paths: dict | None = None) -> list:
         if not isinstance(inst, dict):
             problems.append(f"{tag} is not an object")
             continue
-        vid = str(inst.get("variant", ""))
-        if vid not in known:
-            problems.append(f"{tag} references unknown variant '{vid}'")
+        _vid = inst.get("variant", "")
+        if not isinstance(_vid, str):
+            problems.append(f"{tag} 'variant' must be a string, got {type(_vid).__name__}")
+        else:
+            vid = str(_vid)
+            if vid not in known:
+                problems.append(f"{tag} references unknown variant '{vid}'")
         pos = inst.get("pos")
         if (not isinstance(pos, list) or len(pos) != 3
                 or any(_num(c) is None for c in pos)):
@@ -925,7 +955,8 @@ def scatter_params(seed: int, min_dist: float, yaw_range: Sequence[float],
 def build_metrics(doc: dict, variant_disk_paths: dict, problems: Sequence[str],
                   proxy_size: float, out_path: str,
                   requested_count: int | None = None,
-                  scatter: dict | None = None) -> dict:
+                  scatter: dict | None = None,
+                  allow_shortfall: bool = False) -> dict:
     """Export metrics: counts, per-variant DECLARED point counts (from the header, the
     only splat fact we are allowed to know), the rendered-splat budget, and the
     validation problems. `ok` is false whenever `problems` is non-empty — the caller
@@ -936,6 +967,13 @@ def build_metrics(doc: dict, variant_disk_paths: dict, problems: Sequence[str],
     MAX_SHORTFALL_FRAC becomes a PROBLEM: a saturated min-dist scatter that silently
     returns a fraction of what was asked for is exactly the "no metric would fail" hole
     invariant #7 forbids.
+
+    `allow_shortfall` (default False, opt-in via the CLI `--allow-shortfall` flag; the UI
+    operator is deliberately NOT given a field — keep the operator strict, the escape hatch is
+    a power-user CLI control) keeps the shortfall RECORDED in the `shortfall` field but does
+    NOT append a failing problem, so a deliberate high-density author can write the carpet
+    without re-running by hand. Default behaviour is UNCHANGED: shortfall > MAX_SHORTFALL_FRAC
+    still hard-fails.
 
     `scatter` (from `scatter_params`, None for the proxy/UI path — there are no scatter
     parameters when the author placed the proxies by hand) records seed / min_dist /
@@ -957,14 +995,22 @@ def build_metrics(doc: dict, variant_disk_paths: dict, problems: Sequence[str],
             total += n
     placed = len(doc.get("instances", []))
     requested = None if requested_count is None else int(requested_count)
+    # The shortfall fraction (None when there is no request to under-deliver against).
+    # ALWAYS recorded in the metrics `shortfall` field so it is visible whether or not it
+    # fails the export — `allow_shortfall` only gates whether it becomes a FAILING problem.
+    shortfall_frac = None
     if requested is not None and requested > 0 and placed < requested:
-        shortfall = (requested - placed) / float(requested)
-        if shortfall > MAX_SHORTFALL_FRAC:
+        shortfall_frac = (requested - placed) / float(requested)
+        if shortfall_frac > MAX_SHORTFALL_FRAC and not allow_shortfall:
             problems.append(
                 f"scatter placed {placed} of {requested} requested instances "
-                f"({shortfall * 100:.0f}% shortfall, tolerance "
+                f"({shortfall_frac * 100:.0f}% shortfall, tolerance "
                 f"{MAX_SHORTFALL_FRAC * 100:.0f}%) — the min-dist scatter saturated: "
-                f"widen --region, lower --min-dist, or lower --count")
+                f"widen --region, lower --min-dist, lower --count, or pass "
+                f"--allow-shortfall to record-and-continue")
+        # When allow_shortfall=True the shortfall is RECORDED in the `shortfall` field (below)
+        # but NOT appended to `problems`, so `ok` stays True and the carpet writes. The sidecar
+        # carries the evidence: shortfall + requested_count + placed_count + max_shortfall_frac.
     # `proxy_size` reaches here straight off `--proxy-size` / the operator field. A
     # non-finite or non-positive value is a PROBLEM (it is a footprint in metres), and it is
     # recorded as None rather than NaN so the sidecar stays valid JSON — `--proxy-size nan`
@@ -991,6 +1037,7 @@ def build_metrics(doc: dict, variant_disk_paths: dict, problems: Sequence[str],
         "requested_count": requested,
         "placed_count": placed,
         "max_shortfall_frac": MAX_SHORTFALL_FRAC,
+        "shortfall": shortfall_frac,
         "scatter": dict(scatter) if scatter is not None else None,
         "variant_point_counts": per_variant,
         "rendered_points": total,
@@ -1068,12 +1115,20 @@ def export_instances(instances: Sequence[dict], variants: VariantRegistry,
                      out_path: str, region: dict | None = None,
                      frame: str = FRAME_BLENDER, proxy_size: float = 1.0,
                      requested_count: int | None = None,
-                     scatter: dict | None = None) -> dict:
+                     scatter: dict | None = None,
+                     allow_shortfall: bool = False) -> dict:
     """Validate + write metrics + write the doc. Raises ExportError with every problem
     listed if the doc would not load — or if the metrics say the export is not `ok`
     (e.g. a saturated scatter that under-delivered `requested_count`). THE single export
     path — the bpy operator and the headless CLI both end here, so the UI cannot drift
     from what the gate tests.
+
+    `allow_shortfall` (default False) is the opt-in escape hatch threaded through to
+    `build_metrics`: when True, a saturated scatter (shortfall > MAX_SHORTFALL_FRAC) is
+    RECORDED in the sidecar's `shortfall` field but does NOT raise — the carpet writes and
+    the export succeeds. Default behaviour is UNCHANGED (still hard-fails). The UI operator
+    deliberately does NOT pass this (it stays strict); the escape hatch is a power-user CLI
+    control (`--allow-shortfall`).
 
     THE WRITE PROTOCOL IS TWO-PHASE. Both files go down via temp-file + `os.replace`
     (`_atomic_write_json`), and the SIDECAR IS WRITTEN TWICE:
@@ -1136,7 +1191,8 @@ def export_instances(instances: Sequence[dict], variants: VariantRegistry,
     disk = variants.disk_paths()
     problems = validate_doc(doc, variant_disk_paths=disk)
     metrics = build_metrics(doc, disk, problems, proxy_size, out_path,
-                            requested_count=requested_count, scatter=scatter)
+                            requested_count=requested_count, scatter=scatter,
+                            allow_shortfall=allow_shortfall)
     # The RESOLVED carpet path — every sidecar write below is derived from it, so the pair is
     # named consistently even when `out_path` reached us through a symlink or a relative name.
     target = doc_target(out_path)   # raises on a protected root / non-.json / missing dir

@@ -113,6 +113,8 @@ func _initialize() -> void:
 	_test_duplicate_variant_ids(problems)  # item 2: refused, not last-write-wins
 	_test_empty_instances(problems)     # item 2: loadable, but it LOGS + clears materials
 	_test_null_material(problems)
+	_test_wrong_typed_header(problems)  # item A: String()->str() crash hazard (schema/frame/variant)
+	_test_wrong_typed_identity(problems)  # MINOR-2: type guard on id/variant (str() divergence)
 
 	# 3) frame gates (task 6): the ONE blender_zup→godot conversion + the godot regression
 	_test_frame_math(problems)
@@ -574,6 +576,178 @@ func _test_null_material(problems: Array[String]) -> void:
 	else:
 		print("[carpet-smoke][nullmat] single-element multi byte-identical to set_materials OK")
 	RelightPass.clear_materials()
+
+
+# (c6) A wrong-TYPED identity field (`"schema": {}`, `"frame": []`, a dict-valued instance
+# variant) must be REFUSED with a clean {ok:false, error:"...names the field..."} dict — NOT
+# crash the function and NOT silently str()-coerce. Two layers (see carpet_loader.gd's TYPE
+# GUARD block):
+#   1. TYPE GUARD (primary): each doc-controlled String field (schema/frame/id/path/variant) is
+#      required to be a String; present-but-non-string is refused naming the field + bad type,
+#      BEFORE any str() call. This closes the Python-vs-Godot str() divergence (Python str({})==
+#      "{}" but Godot str({})=="{  }"; str(True)=="True" vs str(true)=="true"): neither validator
+#      ever str()-coerces a non-string, so a hand-authored doc with a non-string id cannot be
+#      accepted by Python validate_doc while refused by this loader.
+#   2. str() (historical, now a no-op on a known String): `String({})` RAISES `Invalid call
+#      'String' constructor` and ABORTS load_carpet (the process idles because quit() never
+#      runs); `str()` safely stringifies. With the type guard above it only ever sees a String.
+# This gate proves BOTH layers: at HEAD (String()) it script-errors and never reaches
+# CARPET_SMOKE_RESULT PASS; with str() alone a dict-valued variant resolves to str({})=="{  }"
+# which mismatches every declared id; with the type guard it is refused by TYPE naming 'variant'.
+func _test_wrong_typed_header(problems: Array[String]) -> void:
+	# schema as a DICT and frame as an ARRAY — the two header values a hand-authored doc might
+	# carry non-string. Each must be refused, and the diagnostic must NAME the field.
+	var cases := [
+		{"key": "schema", "bad": {}, "label": "schema-dict"},
+		{"key": "frame", "bad": [], "label": "frame-array"},
+	]
+	for c in cases:
+		var key: String = c["key"]
+		var bad = c["bad"]
+		var label: String = c["label"]
+		var doc := {
+			"schema": "splat_carpet 1",
+			"frame": "godot",
+			"variants": [{"id": "a", "path": TINY_A}],
+			"instances": [{"variant": "a", "pos": [0.0, 0.0, 0.0], "yaw": 0.0, "scale": 1.0}],
+		}
+		doc[key] = bad
+		# Hand-written JSON so the bad value round-trips as its real JSON type (JSON.stringify
+		# on a Dictionary would re-emit it fine too, but raw makes the type explicit).
+		var json_path := _scratch_json("badtype_%s.json" % label)
+		if not _write_json(json_path, JSON.stringify(doc)):
+			problems.append("[%s] cannot write json" % label)
+			continue
+		var before_count := RelightPass._material_count
+		var before_ver := RelightPass._material_version
+		var parent := Node3D.new()
+		root.add_child(parent)
+		var result = CarpetLoader.load_carpet(json_path, parent)  # untyped: must be a real dict
+		if typeof(result) != TYPE_DICTIONARY:
+			problems.append("[%s] load_carpet did not return a Dictionary (String() crash? raised instead of rejecting?)" % label)
+		elif result.get("ok", true):
+			problems.append("[%s] wrong-typed %s accepted (must be rejected)" % [label, key])
+		elif not String(result.get("error", "")).contains(key):
+			problems.append("[%s] refusal does not name the field '%s': %s" % [label, key, result.get("error", "")])
+		elif parent.get_child_count() != 0:
+			problems.append("[%s] %d node(s) parented despite rejection (not atomic)" % [label, parent.get_child_count()])
+		elif RelightPass._material_count != before_count or RelightPass._material_version != before_ver:
+			problems.append("[%s] RelightPass mutated on rejected load (not atomic)" % label)
+		else:
+			print("[carpet-smoke][%s] wrong-typed %s rejected cleanly (names field), atomic OK" % [label, key])
+		parent.free()
+
+	# Downstream correctness: a dict-valued variant REFERENCE is refused by the TYPE GUARD
+	# (instance 'variant' must be a string, got Dictionary) — NOT by str()-mismatch, because the
+	# guard fires before coercion. Under the OLD str()-only path this resolved to str({})=="{  }"
+	# (two spaces — Godot's dict stringification) which mismatched every declared id -> "unknown
+	# variant". The type guard is strictly better: it names the actual fault (wrong TYPE, not
+	# unknown id). Either way str() never turns a malformed doc into ok:true.
+	var vdoc := {
+		"schema": "splat_carpet 1",
+		"frame": "godot",
+		"variants": [{"id": "a", "path": TINY_A}],
+		"instances": [{"variant": {}, "pos": [0.0, 0.0, 0.0], "yaw": 0.0, "scale": 1.0}],
+	}
+	var vpath := _scratch_json("badvariant_dict.json")
+	if not _write_json(vpath, JSON.stringify(vdoc)):
+		problems.append("[badvariant-dict] cannot write json")
+	else:
+		var vp := Node3D.new()
+		root.add_child(vp)
+		var vres = CarpetLoader.load_carpet(vpath, vp)
+		if typeof(vres) != TYPE_DICTIONARY:
+			problems.append("[badvariant-dict] load_carpet did not return a Dictionary (String() crash?)")
+		elif vres.get("ok", true):
+			problems.append("[badvariant-dict] dict-valued variant reference ACCEPTED (must be refused)")
+		elif not String(vres.get("error", "")).contains("variant"):
+			problems.append("[badvariant-dict] refusal does not name 'variant': %s" % vres.get("error", ""))
+		else:
+			print("[carpet-smoke][badvariant-dict] dict-valued variant reference -> loud type refusal naming 'variant' OK")
+		vp.free()
+
+
+# (c7) TYPE GUARD on the variant ID and instance VARIANT — the mutation-proof pair. These are
+# the cases the str()-divergence gap let through: a non-string id/variant whose Godot str()
+# coercion MATCHES a declared variant id, so WITHOUT the type guard the doc loads ok:true while
+# Python validate_doc (str()-coercing the same value differently) ALSO accepts it — green
+# sidecar, unloadable carpet. With the type guard both are refused by TYPE before coercion.
+#
+# The proof uses bool (the cleanest DIVERGENT type: Godot str(true)=="true", Python
+# str(True)=="True"). Two cases, each mutation-provable:
+#   * variant id = true (bool), instance variant = "true" (string that matches Godot str(true)):
+#       WITHOUT guard -> decl_id=str(true)="true", variant_path["true"]=path, instance "true"
+#       matches -> ok:true (RED). WITH guard -> id refused by TYPE naming 'id'.
+#   * variant id = "true" (string), instance variant = true (bool):
+#       WITHOUT guard -> instance str(true)="true" matches declared "true" -> ok:true (RED).
+#       WITH guard -> instance variant refused by TYPE naming 'variant'.
+# Revert either type guard in carpet_loader.gd and the corresponding case here flips to ok:true.
+func _test_wrong_typed_identity(problems: Array[String]) -> void:
+	# Case 1: non-string (bool) variant ID — would coerce to "true" and match instance "true".
+	var doc_id := {
+		"schema": "splat_carpet 1",
+		"frame": "godot",
+		"variants": [{"id": true, "path": TINY_A}],
+		"instances": [{"variant": "true", "pos": [0.0, 0.0, 0.0], "yaw": 0.0, "scale": 1.0}],
+	}
+	_assert_type_refusal(problems, "id-bool", doc_id, "id", "badtype_idbool.json")
+
+	# Case 2: non-string (bool) instance VARIANT — would coerce to "true" and match declared "true".
+	var doc_iv := {
+		"schema": "splat_carpet 1",
+		"frame": "godot",
+		"variants": [{"id": "true", "path": TINY_A}],
+		"instances": [{"variant": true, "pos": [0.0, 0.0, 0.0], "yaw": 0.0, "scale": 1.0}],
+	}
+	_assert_type_refusal(problems, "instance-variant-bool", doc_iv, "variant", "badtype_ivbool.json")
+
+	# Breadth: dict-typed id and null-typed instance variant (also divergent types; refused by
+	# TYPE naming the field, not silently coerced).
+	var doc_id_dict := {
+		"schema": "splat_carpet 1",
+		"frame": "godot",
+		"variants": [{"id": {}, "path": TINY_A}],
+		"instances": [{"variant": "a", "pos": [0.0, 0.0, 0.0], "yaw": 0.0, "scale": 1.0}],
+	}
+	_assert_type_refusal(problems, "id-dict", doc_id_dict, "id", "badtype_iddict.json")
+
+	var doc_iv_null := {
+		"schema": "splat_carpet 1",
+		"frame": "godot",
+		"variants": [{"id": "a", "path": TINY_A}],
+		"instances": [{"variant": null, "pos": [0.0, 0.0, 0.0], "yaw": 0.0, "scale": 1.0}],
+	}
+	_assert_type_refusal(problems, "instance-variant-null", doc_iv_null, "variant", "badtype_ivnull.json")
+
+
+# Shared helper for _test_wrong_typed_identity: writes `doc` to a PID-suffixed scratch JSON,
+# loads it, asserts ok:false + the refusal names `field` + 0 nodes parented + RelightPass
+# unchanged (atomic).
+func _assert_type_refusal(problems: Array[String], label: String, doc: Dictionary,
+		field: String, fname: String) -> void:
+	var json_path := _scratch_json(fname)
+	if not _write_json(json_path, JSON.stringify(doc)):
+		problems.append("[%s] cannot write json" % label)
+		return
+	var before_count := RelightPass._material_count
+	var before_ver := RelightPass._material_version
+	var parent := Node3D.new()
+	root.add_child(parent)
+	var result = CarpetLoader.load_carpet(json_path, parent)
+	if typeof(result) != TYPE_DICTIONARY:
+		problems.append("[%s] load_carpet did not return a Dictionary (raised?)" % label)
+	elif result.get("ok", true):
+		problems.append(("[%s] non-string %s ACCEPTED — the type guard is missing, so a divergent "
+				+ "str()-coercion let this through (Python validate_doc would also accept it)") % [label, field])
+	elif not String(result.get("error", "")).contains(field):
+		problems.append("[%s] refusal does not name '%s': %s" % [label, field, result.get("error", "")])
+	elif parent.get_child_count() != 0:
+		problems.append("[%s] %d node(s) parented despite rejection (not atomic)" % [label, parent.get_child_count()])
+	elif RelightPass._material_count != before_count or RelightPass._material_version != before_ver:
+		problems.append("[%s] RelightPass mutated on rejected load (not atomic)" % label)
+	else:
+		print("[carpet-smoke][%s] non-string %s refused by TYPE (names field), atomic OK" % [label, field])
+	parent.free()
 
 
 # ---- frame gates (task 6) ---------------------------------------------------

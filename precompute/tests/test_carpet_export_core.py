@@ -318,6 +318,17 @@ def test_godot_res_path_mapping(tmp_path):
     (lambda d: d["instances"].__setitem__(3, "not an object"), "not an object"),
     (lambda d: d["region"].__setitem__("min", [0.0]), "region.min"),
     (lambda d: d["region"].__setitem__("ground_y", "low"), "region.ground_y"),
+    # MINOR-2 TYPE GUARD: a present-but-non-STRING identity field must be REPORTED by TYPE
+    # ("must be a string"), not silently str()-coerced. The needle "must be a string" is
+    # type-specific so the mutation proof holds: revert the isinstance guard and the message
+    # becomes a str()-coerce mismatch (e.g. "schema {} != ...") or an unknown-variant — neither
+    # contains "must be a string" -> RED. bool is the divergent type (str(True)="True" Python vs
+    # "true" Godot); dict/list/int cover the rest of the non-string space.
+    (lambda d: d.__setitem__("schema", {}), "must be a string"),
+    (lambda d: d.__setitem__("frame", []), "must be a string"),
+    (lambda d: d["variants"][0].__setitem__("id", True), "must be a string"),
+    (lambda d: d["variants"][0].__setitem__("path", 123), "must be a string"),
+    (lambda d: d["instances"][3].__setitem__("variant", True), "must be a string"),
 ])
 def test_validate_doc_catches_every_broken_field(tmp_path, mutate, needle):
     """GATE 1's teeth: the validator must REPORT each corruption. A validator that
@@ -336,6 +347,45 @@ def test_validate_doc_catches_unresolvable_variant(tmp_path):
     disk["v0"] = str(tmp_path / "vanished.vply")
     problems = core.validate_doc(doc, disk)
     assert any("v0" in p and "cannot open" in p for p in problems), problems
+
+
+@pytest.mark.parametrize("bad_value,pytype", [
+    (True, "bool"),       # DIVERGENT: Python str(True)="True" vs Godot str(true)="true"
+    ({}, "dict"),         # DIVERGENT: Python str({})="{}" vs Godot str({})="{  }"
+    (None, "NoneType"),   # DIVERGENT: Python str(None)="None" vs Godot str(null)="<null>"
+    (5, "int"),           # non-divergent but still non-string
+])
+def test_validate_doc_rejects_nonstring_variant_id_mirror(bad_value, pytype, tmp_path):
+    """THE MIRROR (MINOR-2 gate 3): a non-string-typed variant ID is refused by validate_doc
+    HERE, and the SAME doc shape is refused by `load_carpet` in carpet_smoke.gd::
+    _test_wrong_typed_identity (Case 1, the bool case). This is the whole point of the type
+    guard: before it, Python str()-coercion and Godot str()-coercion DIVERGED (str(True)="True"
+    vs str(true)="true"), so a doc with `"id": true` paired with a `"variant": "true"` instance
+    was ACCEPTED by validate_doc (green sidecar) but REFUSED by the loader — falsifying the
+    docstring claim "so anything this accepts the loader accepts". With the isinstance(str)
+    guard on both sides neither ever str()-coerces a non-string, so the divergence is moot."""
+    doc, reg = _doc(tmp_path, count=4, seed=1)
+    doc["variants"][0]["id"] = bad_value      # present-but-non-string variant id
+    problems = core.validate_doc(doc, reg.disk_paths())
+    assert problems, f"non-string ({pytype}) variant id was NOT reported"
+    assert any("must be a string" in p and "id" in p for p in problems), problems
+
+
+@pytest.mark.parametrize("bad_value,pytype", [
+    (True, "bool"),
+    ({}, "dict"),
+    (None, "NoneType"),
+])
+def test_validate_doc_rejects_nonstring_instance_variant_mirror(bad_value, pytype, tmp_path):
+    """THE MIRROR (MINOR-2 gate 3), instance-variant side: a non-string-typed instance `variant`
+    is refused by validate_doc HERE, and the SAME shape is refused by `load_carpet` in
+    carpet_smoke.gd::_test_wrong_typed_identity (Case 2 for bool, Case 4 for null). See the
+    sibling id test for the divergence rationale."""
+    doc, reg = _doc(tmp_path, count=4, seed=1)
+    doc["instances"][0]["variant"] = bad_value   # present-but-non-string instance variant
+    problems = core.validate_doc(doc, reg.disk_paths())
+    assert problems, f"non-string ({pytype}) instance variant was NOT reported"
+    assert any("must be a string" in p and "variant" in p for p in problems), problems
 
 
 def test_export_refuses_to_write_an_invalid_doc(tmp_path):
@@ -1279,6 +1329,110 @@ def test_metrics_tolerates_a_jitter_sized_shortfall(tmp_path):
     caller_problems = []
     core.build_metrics(doc, disk, caller_problems, 1.0, out, requested_count=50)
     assert caller_problems == []
+
+
+def test_metrics_out_is_resolved_through_a_symlinked_directory(tmp_path):
+    """Item 6 gate. `build_metrics` reports `"out": os.path.realpath(out_path)` (the RESOLVED
+    path, line ~986), NOT the lexical `abspath` spelling. A symlinked out directory used to
+    leak the symlink name into the sidecar's provenance, disagreeing with where the carpet
+    actually went. Mutation proof: revert build_metrics to `os.path.abspath(out_path)` and the
+    symlinked-dir assertion below fails (abspath keeps `link_out`, realpath resolves to
+    `real_out`)."""
+    real_dir = tmp_path / "real_out"
+    real_dir.mkdir()
+    (tmp_path / "link_out").symlink_to(real_dir)          # symlinked DIRECTORY
+
+    doc, reg = _doc(tmp_path, count=3, seed=2)
+    out = str(tmp_path / "link_out" / "carpet.instances.json")
+
+    # build_metrics directly
+    m = core.build_metrics(doc, reg.disk_paths(), [], 1.0, out)
+    assert m["out"] == os.path.realpath(out)
+    assert m["out"] != os.path.abspath(out), (
+        "build_metrics['out'] is the lexical abspath — a symlinked directory leaked into the "
+        "sidecar's provenance (item 6 regressed)")
+    assert "link_out" not in m["out"], "the symlink name leaked into the resolved out path"
+    assert "real_out" in m["out"]
+
+    # end-to-end through export_instances: the sidecar on disk carries the resolved path too
+    metrics = core.export_instances(doc["instances"], reg, out, region=doc["region"])
+    assert metrics["out"] == os.path.realpath(out)
+    side = json.loads(_side(out).read_text())
+    assert side["out"] == os.path.realpath(out)
+    assert "link_out" not in side["out"]
+    # the carpet really did land in the resolved directory, not the lexical one
+    assert (real_dir / "carpet.instances.json").exists()
+    assert not (tmp_path / "link_out" / "carpet.instances.json").is_symlink()
+
+
+def test_allow_shortfall_lets_a_saturated_scatter_write(tmp_path):
+    """Item 8 gate. `allow_shortfall=True` (the --allow-shortfall CLI escape hatch) RECORDS a
+    saturated scatter in the sidecar's `shortfall` field but does NOT raise — the carpet
+    writes and the export succeeds. Default (allow_shortfall=False) still hard-fails
+    (unchanged). Mutation proof: make the flag a no-op (ignore allow_shortfall in
+    build_metrics, always append the failing problem) -> case (2) raises ExportError."""
+    region = core.make_region((-4.0, -4.0), (4.0, 4.0))
+    disk = _write_tiny_asset(tmp_path / "v0.vply", n=5)
+    reg = core.collect_variants([disk], None)
+    insts = core.scatter_region(region, reg.ids(), 50, 7, min_dist=3.0)
+    assert len(insts) < 15, "fixture no longer saturates; pick a tighter region/min_dist"
+    doc = core.build_doc(core.FRAME_BLENDER, reg, insts, region)
+
+    # (1) WITHOUT the flag -> raises ExportError (current behaviour, UNCHANGED)
+    out_strict = tmp_path / "strict.instances.json"
+    with pytest.raises(core.ExportError, match="shortfall"):
+        core.export_instances(insts, reg, str(out_strict), region=region,
+                              requested_count=50)
+    assert not out_strict.exists(), "a failed export must not write a carpet"
+    # the red sidecar IS written on failure and records the shortfall
+    side_strict = json.loads(_side(out_strict).read_text())
+    assert side_strict["ok"] is False
+    assert side_strict["shortfall"] is not None and side_strict["shortfall"] > core.MAX_SHORTFALL_FRAC
+
+    # (2) WITH allow_shortfall=True -> succeeds, writes the carpet, metrics RECORD the shortfall
+    out_allowed = tmp_path / "allowed.instances.json"
+    metrics = core.export_instances(insts, reg, str(out_allowed), region=region,
+                                    requested_count=50, allow_shortfall=True)
+    assert metrics["ok"] is True, "allow_shortfall must not leave a failing problem"
+    assert out_allowed.exists(), "the carpet must write under allow_shortfall"
+    assert metrics["shortfall"] is not None and metrics["shortfall"] > core.MAX_SHORTFALL_FRAC
+    assert metrics["requested_count"] == 50 and metrics["placed_count"] == len(insts)
+    # the green sidecar on disk carries the shortfall evidence
+    side_allowed = json.loads(_side(out_allowed).read_text())
+    assert side_allowed["ok"] is True
+    assert side_allowed["shortfall"] > core.MAX_SHORTFALL_FRAC
+    assert side_allowed["requested_count"] == 50 and side_allowed["placed_count"] == len(insts)
+
+
+def test_allow_shortfall_does_not_mask_a_real_problem(tmp_path):
+    """The escape hatch relaxes the shortfall gate ONLY; a doc that is broken for a DIFFERENT
+    reason (a bad TRS the loader would reject) must still fail even with allow_shortfall=True.
+    Otherwise the flag would become a blanket 'force-success'."""
+    region = core.make_region((-4.0, -4.0), (4.0, 4.0))
+    disk = _write_tiny_asset(tmp_path / "v0.vply", n=5)
+    reg = core.collect_variants([disk], None)
+    insts = core.scatter_region(region, reg.ids(), 4, 1)
+    bad = [dict(i) for i in insts]
+    bad[0]["scale"] = -1.0                      # a real validation problem, NOT a shortfall
+    out = tmp_path / "bad.instances.json"
+    with pytest.raises(core.ExportError, match="FAILED validation"):
+        core.export_instances(bad, reg, str(out), region=region,
+                              requested_count=4, allow_shortfall=True)
+    assert not out.exists()
+
+
+def test_shortfall_field_is_recorded_even_without_a_request(tmp_path):
+    """The `shortfall` field is always present (None when there is no request to under-deliver
+    against, e.g. the proxy/UI path). Pins the field's shape so a consumer can rely on it."""
+    doc, reg = _doc(tmp_path, count=20, seed=5)
+    out = str(tmp_path / "o.json")
+    m_none = core.build_metrics(doc, reg.disk_paths(), [], 1.0, out)
+    assert m_none["shortfall"] is None
+    m_ok = core.build_metrics(doc, reg.disk_paths(), [], 1.0, out, requested_count=20)
+    assert m_ok["shortfall"] is None                      # placed == requested, no shortfall
+    m_small = core.build_metrics(doc, reg.disk_paths(), [], 1.0, out, requested_count=21)
+    assert m_small["shortfall"] is not None and m_small["shortfall"] < core.MAX_SHORTFALL_FRAC
+    assert m_small["ok"] is True                          # jitter-sized, not a problem
 
 
 def test_export_writes_doc_and_metrics(tmp_path):
