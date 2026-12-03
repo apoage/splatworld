@@ -59,6 +59,70 @@ static func stroke_seed(master_seed: int, stroke_index: int) -> int:
 	return hash([master_seed, stroke_index])
 
 
+# ─── hostile-string guard (T1) ────────────────────────────────────────────────────
+# `String(x)` on a non-String (int/array/dict/null/bool) RAISES "Nonexistent 'String'
+# constructor" — a SCRIPT ERROR that aborts the whole call with no diagnostic. Every
+# DOC-CONTROLLED string read goes through here instead: an ABSENT key -> "" (silently, the
+# legacy default); a PRESENT non-String value -> "" plus a warning naming key + type. It is
+# NEVER str()-coerced, so a hostile id=5 can not match a variant literally named "5".
+# "" is the existing "no variant / unknown tool / skip" sentinel at every call site.
+static func _sf(d, key: String) -> String:
+	if not (d is Dictionary) or not d.has(key):
+		return ""
+	var v = d[key]
+	if v is String:
+		return v
+	push_warning("[scatter] field '%s' must be a string, got %s — ignored" % [key, type_string(typeof(v))])
+	return ""
+
+
+# Fail-closed scan of every doc-controlled string field open_doc hands onward:
+# variants[].id/path, instances[].variant, studio.strokes[].tool/variant (+ nested
+# cfg.variants[].id). Returns "" if clean, else a message naming field + bad type.
+# ABSENT is fine (callers default); PRESENT-and-not-a-String is refused.
+static func doc_field_type_error(doc: Dictionary) -> String:
+	var vs = doc.get("variants", null)
+	if vs is Array:
+		for v in vs:
+			if v is Dictionary:
+				for k in ["id", "path"]:
+					var e := _field_err(v, k, "variants[].")
+					if not e.is_empty():
+						return e
+	var insts = doc.get("instances", null)
+	if insts is Array:
+		for inst in insts:
+			if inst is Dictionary:
+				var e := _field_err(inst, "variant", "instances[].")
+				if not e.is_empty():
+					return e
+	var studio = doc.get("studio", null)
+	if studio is Dictionary:
+		var strokes = studio.get("strokes", null)
+		if strokes is Array:
+			for op in strokes:
+				if not (op is Dictionary):
+					continue
+				for k in ["tool", "variant"]:
+					var e := _field_err(op, k, "studio.strokes[].")
+					if not e.is_empty():
+						return e
+				var cfg = op.get("cfg", null)
+				if cfg is Dictionary and cfg.get("variants", null) is Array:
+					for cv in cfg["variants"]:
+						if cv is Dictionary:
+							var e := _field_err(cv, "id", "studio.strokes[].cfg.variants[].")
+							if not e.is_empty():
+								return e
+	return ""
+
+
+static func _field_err(d: Dictionary, key: String, where: String) -> String:
+	if d.has(key) and not (d[key] is String):
+		return "'%s%s' must be a string, got %s" % [where, key, type_string(typeof(d[key]))]
+	return ""
+
+
 # Picks a variant id from a weighted list. `variants` = [{id:String, weight:float}, ...]
 # with weight>0; draws in list order from `rng` so the pick is reproducible. Returns ""
 # on a degenerate list (empty / all-zero weights) — caller validates.
@@ -84,13 +148,13 @@ static func pick_variant(variants: Array, rng: RandomNumberGenerator) -> String:
 			continue
 		acc += w
 		if r <= acc:
-			return String(v.get("id", ""))
+			return _sf(v, "id")
 	# Float round-off fallback: return the last positive-weight id.
 	for i in range(variants.size() - 1, -1, -1):
 		if not (variants[i] is Dictionary):
 			continue
 		if _weight(variants[i]) > 0.0:
-			return String(variants[i].get("id", ""))
+			return _sf(variants[i], "id")
 	return ""
 
 
@@ -358,7 +422,7 @@ static func apply_ops(ops: Array, master_seed: int) -> Array:
 			push_warning("[scatter] skipping non-object op at index %d" % i)
 			continue
 		var op: Dictionary = op_v
-		var tool := String(op.get("tool", ""))
+		var tool := _sf(op, "tool")
 		match tool:
 			"fill":
 				var cfg_v = op.get("cfg", null)
@@ -405,7 +469,7 @@ static func apply_ops(ops: Array, master_seed: int) -> Array:
 				var pos = _vec3(op.get("pos", null))
 				var yaw = _num(op.get("yaw", 0.0))
 				var sc = _num(op.get("scale", 1.0))
-				var vid := String(op.get("variant", ""))
+				var vid := _sf(op, "variant")
 				if pos == null or yaw == null or sc == null or vid.is_empty():
 					push_warning("[scatter] skipping malformed stamp op %d" % i)
 					continue
@@ -493,7 +557,9 @@ static func _apply_delete(instances: Array, op: Dictionary) -> void:
 static func budget(instances: Array, point_counts: Dictionary) -> int:
 	var total := 0
 	for inst in instances:
-		var vid := String(inst.get("variant", ""))
+		var vid := _sf(inst, "variant")
+		if vid.is_empty():
+			continue  # absent / hostile non-string variant: contributes nothing (never matches a real id)
 		# _int rejects NaN/non-numeric (-> 0); maxi(..., 0) rejects negatives so a hostile
 		# negative point_count can't silently bypass the over-budget flag (a negative total
 		# is never > BUDGET_GREEN).
@@ -517,7 +583,7 @@ static func build_doc(variants: Array, ops: Array, master_seed: int,
 	for v in variants:
 		if not (v is Dictionary):
 			continue
-		var vid := String(v.get("id", ""))
+		var vid := _sf(v, "id")
 		if vid.is_empty():
 			continue
 		if seen_ids.has(vid):
@@ -642,6 +708,12 @@ static func open_doc(path: String) -> Dictionary:
 		push_error("[scatter] refusing to open %s: %s" % [path, header_err])
 		return {"ok": false, "error": "%s: %s" % [path, header_err], "doc": {},
 				"replayed": [], "integrity": false}
+	# Type-guard every doc-controlled string field BEFORE anything coerces it (fail closed).
+	var type_err := doc_field_type_error(doc)
+	if not type_err.is_empty():
+		push_error("[scatter] refusing to open %s: %s" % [path, type_err])
+		return {"ok": false, "error": "%s: %s" % [path, type_err], "doc": {},
+				"replayed": [], "integrity": false}
 	# NO studio block / NO strokes: the replay is EMPTY, and `integrity` reports that
 	# honestly (empty replay vs the saved instances[]) instead of asserting true. See the
 	# `integrity` note above — hardcoding true here was the live silent-destroy path.
@@ -680,7 +752,9 @@ static func _instances_match(replayed: Array, saved_flat) -> bool:
 		if not (b_v is Dictionary):
 			return false
 		var b: Dictionary = b_v
-		if String(a.get("variant", "")) != String(b.get("variant", "")):
+		var av := _sf(a, "variant")
+		var bv := _sf(b, "variant")
+		if av.is_empty() or bv.is_empty() or av != bv:
 			return false
 		var bid = _num(b.get("id", -1))
 		if bid == null or int(a.get("id", -1)) != int(float(bid)):
@@ -708,7 +782,7 @@ static func _instances_match(replayed: Array, saved_flat) -> bool:
 static func _is_protected_write(path: String) -> bool:
 	var p := path.replace("\\", "/").to_lower()
 	for sub in PROTECTED_WRITE_SUBSTRS:
-		var s := String(sub)
+		var s := str(sub)  # internal const (PROTECTED_WRITE_SUBSTRS): never doc-controlled
 		if p.find("/" + s + "/") >= 0 or p.ends_with("/" + s) or p.begins_with(s + "/") or p == s:
 			return true
 	return false

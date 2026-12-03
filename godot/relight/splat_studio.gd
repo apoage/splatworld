@@ -99,13 +99,18 @@ func _normalize_variants(vs: Array) -> Array:
 	for v in vs:
 		if not (v is Dictionary):
 			continue
-		var vid := String(v.get("id", ""))
+		# Non-string id/path (hostile set_variants / palette): drop the entry, never coerce.
+		if (v.has("id") and not (v["id"] is String)) or (v.has("path") and not (v["path"] is String)):
+			push_error("[splat-studio] variant dropped: 'id'/'path' must be strings (got %s / %s)" % [
+					type_string(typeof(v.get("id", ""))), type_string(typeof(v.get("path", "")))])
+			continue
+		var vid := ScatterCore._sf(v, "id")
 		if not vid.is_empty() and seen.has(vid):
 			push_error("[splat-studio] duplicate variant id '%s' ignored" % vid)
 			continue
 		if not vid.is_empty():
 			seen[vid] = true
-		var p := String(v.get("path", ""))
+		var p := ScatterCore._sf(v, "path")
 		if not v.has("point_count"):
 			if not Engine.is_editor_hint() and not p.is_empty():
 				var res = RelightPlyLoader.load(p)
@@ -157,7 +162,7 @@ func commit_stamp(pos: Vector3, variant_id: String = "", yaw: float = 0.0,
 		return
 	var vid := variant_id
 	if vid.is_empty() and not _variants.is_empty():
-		vid = String(_variants[0].get("id", ""))
+		vid = ScatterCore._sf(_variants[0], "id")
 	_ops.append({
 		"tool": "stamp",
 		"pos": [pos.x, pos.y, pos.z],
@@ -230,7 +235,7 @@ func instances() -> Array:
 func point_counts() -> Dictionary:
 	var pc: Dictionary = {}
 	for v in _variants:
-		pc[String(v.get("id", ""))] = int(v.get("point_count", 0))
+		pc[ScatterCore._sf(v, "id")] = int(v.get("point_count", 0))
 	return pc
 
 

@@ -81,6 +81,7 @@ func _initialize() -> void:
 	_check_foreign_frame_fail_closed(problems)  # item 1: blender_zup / bad schema fail CLOSED
 	_check_instances_only_fail_closed(problems)  # item 1: godot-frame instances-only too
 	_check_drifted_studio_doc_loads_and_warns(problems)  # round-3: drift LOADS+warns, not refused
+	_check_string_ctor_guard(problems)  # T1: non-string id/variant/tool/path fail CLOSED, no SCRIPT ERROR
 	_check_absent_instances_clears_session(problems)  # G2: absent `instances` still adopts (behavioral half; the WARNING half is pytest's)
 
 	# Sanity: pytest is run by the orchestrator out-of-band; here we just confirm our
@@ -1467,6 +1468,90 @@ func _check_absent_instances_clears_session(problems: Array[String]) -> void:
 # `base` with `patch` merged over it and `erase_keys` removed, written to this run's
 # scratch path for `name` (see `_scratch_json`). Returns the path. Used to mint one-fault
 # header variants of a valid carpet.
+# ─── T1. String()-constructor hazard: hostile non-string id/variant/tool/path ────────
+# `String(5)` / `String([])` / `String({})` / `String(null)` RAISE (SCRIPT ERROR, call aborted
+# with no diagnostic). Every doc-controlled string read must TYPE-GUARD instead. Contract
+# asserted here: open_doc -> {ok:false} naming the field; apply_ops/build_doc/budget/
+# pick_variant never abort and never coerce a non-string into a matching id; load_from -> false.
+# The "no SCRIPT ERROR" half is a SENTINEL: an aborted call never reaches its `reached` marker.
+func _check_string_ctor_guard(problems: Array[String]) -> void:
+	var n0 := problems.size()
+	var bads := ["5", "[]", "{}", "null", "true", "[\"a\"]"]
+	# 1. open_doc: hostile id / variant / tool / path anywhere in the doc -> ok:false + diagnostic.
+	var bodies := []
+	for b in bads:
+		bodies.append(['variants id=%s' % b, _hdr('"variants":[{"id":%s,"path":"x"}],"instances":[]' % b)])
+		bodies.append(['variants path=%s' % b, _hdr('"variants":[{"id":"a","path":%s}],"instances":[]' % b)])
+		bodies.append(['instances variant=%s' % b, _hdr('"instances":[{"variant":%s,"pos":[0,0,0]}]' % b)])
+		bodies.append(['stroke tool=%s' % b, _hdr('"studio":{"strokes":[{"tool":%s}]}' % b)])
+		bodies.append(['stamp variant=%s' % b, _hdr('"studio":{"strokes":[{"tool":"stamp","pos":[0,0,0],"variant":%s}]}' % b)])
+		bodies.append(['fill cfg variants id=%s' % b, _hdr('"studio":{"strokes":[{"tool":"fill","cfg":{"variants":[{"id":%s}]}}]}' % b)])
+	var idx := 0
+	for c in bodies:
+		var p := _scratch_json("t1_open_%d.json" % idx)
+		idx += 1
+		_write_json(p, String(c[1]))
+		var reached := false
+		var r = ScatterCore.open_doc(p)
+		reached = true
+		if not reached or typeof(r) != TYPE_DICTIONARY:
+			problems.append("[t1] open_doc aborted/non-dict for %s" % c[0])
+			continue
+		if bool(r.get("ok", true)):
+			problems.append("[t1] open_doc ok:true on hostile doc (%s) — must fail closed" % c[0])
+		elif String(r.get("error", "")).is_empty():
+			problems.append("[t1] open_doc failed without a diagnostic (%s)" % c[0])
+		var s := SplatStudio.new()
+		root.add_child(s)
+		if s.load_from(p):
+			problems.append("[t1] load_from returned true on hostile doc (%s)" % c[0])
+		s.queue_free()
+
+	# 2. apply_ops: hostile tool/variant must SKIP (empty result), never abort or coerce-match.
+	for b in bads:
+		var v = JSON.parse_string(b)
+		var ops_cases := [
+			[{"tool": v}],
+			[{"tool": "stamp", "pos": [0.0, 0.0, 0.0], "yaw": 0.0, "scale": 1.0, "variant": v}],
+		]
+		for ops in ops_cases:
+			var got = ScatterCore.apply_ops(ops, 1)
+			if typeof(got) != TYPE_ARRAY or not (got as Array).is_empty():
+				problems.append("[t1] apply_ops did not skip hostile op %s -> %s" % [str(ops), str(got)])
+			# Abort sentinel: a SCRIPT ERROR inside apply_ops returns an EMPTY array (indistinguishable
+			# from "skipped"), so also require a VALID stamp placed AFTER the hostile op to survive.
+			var good := {"tool": "stamp", "pos": [1.0, 0.0, 2.0], "yaw": 0.0, "scale": 1.0, "variant": "ok"}
+			var got2 = ScatterCore.apply_ops(ops + [good], 1)
+			if typeof(got2) != TYPE_ARRAY or (got2 as Array).size() != 1:
+				problems.append("[t1] apply_ops aborted/dropped the valid op after hostile %s -> %s" % [str(ops), str(got2)])
+		# pick_variant / build_doc / budget with hostile ids: no abort, no coerced match.
+		var rng := RandomNumberGenerator.new()
+		rng.seed = 1
+		var pv = ScatterCore.pick_variant([{"id": v, "weight": 1.0}], rng)
+		if typeof(pv) != TYPE_STRING or pv != "":
+			problems.append("[t1] pick_variant coerced hostile id %s -> '%s'" % [b, str(pv)])
+		ScatterCore.build_doc([{"id": v, "path": "x"}, "junk"], [], 1)
+		var bud = ScatterCore.budget([{"variant": v}], {"5": 7, "": 3})
+		if int(bud) != 0:
+			problems.append("[t1] budget coerced hostile variant %s -> %s (want 0)" % [b, str(bud)])
+	# 3. SplatStudio direct entry points (palette / stamp) with hostile ids.
+	var st := SplatStudio.new()
+	root.add_child(st)
+	for b in bads:
+		var v = JSON.parse_string(b)
+		st.set_variants([{"id": v, "path": TINY_A}, {"id": "ok", "path": v}])
+		st.point_counts()
+	st.queue_free()
+	# _instances_match path: hostile saved variant must be a mismatch, not an abort.
+	for b in bads:
+		var v = JSON.parse_string(b)
+		if ScatterCore._instances_match([{"variant": "5", "id": 0, "pos": Vector3.ZERO}], [{"variant": v, "id": 0, "pos": [0, 0, 0]}]):
+			problems.append("[t1] _instances_match coerced hostile variant %s into a match" % b)
+
+	if problems.size() == n0:
+		print("[splat-studio][t1] non-string id/variant/tool/path fail closed, never coerced, no SCRIPT ERROR OK")
+
+
 func _write_foreign(base: Dictionary, patch: Dictionary, erase_keys: Array, name: String) -> String:
 	var d := base.duplicate(true)
 	d.merge(patch, true)
