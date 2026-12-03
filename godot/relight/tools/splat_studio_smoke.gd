@@ -7,7 +7,7 @@ extends SceneTree
 # Scratch paths are `user://splat_studio_<pid>_*` (distinct from carpet_smoke_* /
 # carpet_perf_*, and per-process — see the block below) and the sentinel is
 # `SPLAT_STUDIO_RESULT` so this gate never clashes with the other
-# harnesses. pytest stays 141 (this is Godot-only); carpet_smoke + carpet_perf stay
+# harnesses. pytest is unaffected (this is Godot-only; suite count lives in CHANGELOG); carpet_smoke + carpet_perf stay
 # PASS (their behavior is unchanged — resync_materials is additive, load_carpet is
 # untouched).
 #
@@ -1465,17 +1465,36 @@ func _check_absent_instances_clears_session(problems: Array[String]) -> void:
 				+ "and clears the prior session OK — see the paired pytest test for the warning")
 
 
-# `base` with `patch` merged over it and `erase_keys` removed, written to this run's
-# scratch path for `name` (see `_scratch_json`). Returns the path. Used to mint one-fault
-# header variants of a valid carpet.
 # ─── T1. String()-constructor hazard: hostile non-string id/variant/tool/path ────────
 # `String(5)` / `String([])` / `String({})` / `String(null)` RAISE (SCRIPT ERROR, call aborted
 # with no diagnostic). Every doc-controlled string read must TYPE-GUARD instead. Contract
 # asserted here: open_doc -> {ok:false} naming the field; apply_ops/build_doc/budget/
 # pick_variant never abort and never coerce a non-string into a matching id; load_from -> false.
-# The "no SCRIPT ERROR" half is a SENTINEL: an aborted call never reaches its `reached` marker.
+# The "no SCRIPT ERROR" half is enforced by a counting Logger (OS.add_logger): a typed-return leaf
+# that aborts hands its caller the typed default (""/[]), indistinguishable from a correct skip, so
+# result asserts alone cannot see it. The Logger counts ERROR_TYPE_SCRIPT across the whole block.
+class _ScriptErrCounter extends Logger:
+	var count := 0
+	var last := ""
+	func _log_error(function: String, file: String, line: int, code: String, rationale: String, editor_notify: bool, error_type: int, script_backtraces: Array) -> void:
+		if error_type == Logger.ERROR_TYPE_SCRIPT:
+			count += 1
+			last = "%s:%d %s %s" % [file, line, code, rationale]
+
+
 func _check_string_ctor_guard(problems: Array[String]) -> void:
 	var n0 := problems.size()
+	var logger := _ScriptErrCounter.new()
+	OS.add_logger(logger)
+	_check_string_ctor_guard_body(problems)
+	OS.remove_logger(logger)
+	if logger.count != 0:
+		problems.append("[t1] %d SCRIPT ERROR(s) during the String()-guard block (aborted leaf?) — last: %s" % [logger.count, logger.last])
+	if problems.size() == n0:
+		print("[splat-studio][t1] non-string id/variant/tool/path fail closed, never coerced, 0 SCRIPT ERROR (Logger-counted) OK")
+
+
+func _check_string_ctor_guard_body(problems: Array[String]) -> void:
 	var bads := ["5", "[]", "{}", "null", "true", "[\"a\"]"]
 	# 1. open_doc: hostile id / variant / tool / path anywhere in the doc -> ok:false + diagnostic.
 	var bodies := []
@@ -1491,10 +1510,8 @@ func _check_string_ctor_guard(problems: Array[String]) -> void:
 		var p := _scratch_json("t1_open_%d.json" % idx)
 		idx += 1
 		_write_json(p, String(c[1]))
-		var reached := false
 		var r = ScatterCore.open_doc(p)
-		reached = true
-		if not reached or typeof(r) != TYPE_DICTIONARY:
+		if typeof(r) != TYPE_DICTIONARY:
 			problems.append("[t1] open_doc aborted/non-dict for %s" % c[0])
 			continue
 		if bool(r.get("ok", true)):
@@ -1539,8 +1556,13 @@ func _check_string_ctor_guard(problems: Array[String]) -> void:
 	root.add_child(st)
 	for b in bads:
 		var v = JSON.parse_string(b)
-		st.set_variants([{"id": v, "path": TINY_A}, {"id": "ok", "path": v}])
+		st.set_variants([{"id": v, "path": TINY_A}, {"id": "ok", "path": v}, {"id": "good", "path": TINY_A}])
 		st.point_counts()
+		var kept := []
+		for e in st._variants:
+			kept.append(e.get("id", ""))
+		if not kept.has("good") or kept.size() != 1:
+			problems.append("[t1] set_variants with hostile %s: surviving ids %s, want exactly [good]" % [b, str(kept)])
 	st.queue_free()
 	# _instances_match path: hostile saved variant must be a mismatch, not an abort.
 	for b in bads:
@@ -1548,10 +1570,10 @@ func _check_string_ctor_guard(problems: Array[String]) -> void:
 		if ScatterCore._instances_match([{"variant": "5", "id": 0, "pos": Vector3.ZERO}], [{"variant": v, "id": 0, "pos": [0, 0, 0]}]):
 			problems.append("[t1] _instances_match coerced hostile variant %s into a match" % b)
 
-	if problems.size() == n0:
-		print("[splat-studio][t1] non-string id/variant/tool/path fail closed, never coerced, no SCRIPT ERROR OK")
 
-
+# `base` with `patch` merged over it and `erase_keys` removed, written to this run's
+# scratch path for `name` (see `_scratch_json`). Returns the path. Used to mint one-fault
+# header variants of a valid carpet.
 func _write_foreign(base: Dictionary, patch: Dictionary, erase_keys: Array, name: String) -> String:
 	var d := base.duplicate(true)
 	d.merge(patch, true)

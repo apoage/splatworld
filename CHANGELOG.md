@@ -5,6 +5,20 @@ All notable changes. Versions are bumped by the dark-factory release ritual
 
 ## [Unreleased]
 
+## [0.32.1] — 2026-12-04
+String()-constructor hazard hardening (T1) + gate-strength follow-up (T4, from review R1).
+
+- **T1:** doc-controlled `String()` reads in `scatter_core.gd` / `splat_studio.gd` (ids, variants,
+  tool, path) are now type-guarded and fail CLOSED (`open_doc` refuses the doc naming the field;
+  `apply_ops`/`set_variants` skip the entry with a warning) instead of raising a SCRIPT ERROR.
+- **T4:** `splat_studio_smoke::_check_string_ctor_guard` now counts script errors with an
+  `OS.add_logger` Logger (0 allowed across the block), asserts the valid `set_variants` entry
+  survives, drops the dead `reached` sentinel, and fixes a misplaced doc comment / stale
+  "pytest stays 141" header. `_normalize_variants` uses `push_warning` (matches `_sf`).
+  Negative controls: R1's M1 (pick_variant `String()`), M2 (normalize guard removed) and M3
+  (open_doc type gate off) all turn the gate RED (exit 1); unmutated GREEN (exit 0).
+- Gates: 4 Godot smokes PASS; pytest 277 passed / 21 skipped.
+
 ## [0.32.0] — 2026-08-14
 Carpet-contract hardening RESIDUALS (`tasks/2026-07-27-carpet-contract-hardening.md`, queue
 row #1). Four items, each with a mutation-provable gate; suite 281 → **298**; all five Godot

@@ -101,12 +101,12 @@ func _normalize_variants(vs: Array) -> Array:
 			continue
 		# Non-string id/path (hostile set_variants / palette): drop the entry, never coerce.
 		if (v.has("id") and not (v["id"] is String)) or (v.has("path") and not (v["path"] is String)):
-			push_error("[splat-studio] variant dropped: 'id'/'path' must be strings (got %s / %s)" % [
+			push_warning("[splat-studio] variant dropped: 'id'/'path' must be strings (got %s / %s)" % [
 					type_string(typeof(v.get("id", ""))), type_string(typeof(v.get("path", "")))])
 			continue
 		var vid := ScatterCore._sf(v, "id")
 		if not vid.is_empty() and seen.has(vid):
-			push_error("[splat-studio] duplicate variant id '%s' ignored" % vid)
+			push_warning("[splat-studio] duplicate variant id '%s' ignored" % vid)
 			continue
 		if not vid.is_empty():
 			seen[vid] = true
