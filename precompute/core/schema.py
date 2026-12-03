@@ -124,8 +124,8 @@ def validate_ranges(field_arrays: dict, albedo_max: float = 4.0) -> list[str]:
     violation messages (empty == all good).
 
     `field_arrays` maps a schema field name (e.g. "albedo_r", "rough", "trans",
-    "opacity") to its numpy array. Fields not present in FIELD_RANGES are ignored;
-    fields in FIELD_RANGES but absent from the mapping are skipped. NaN/Inf is
+    "opacity") to its numpy array. Keys NOT in FIELD_RANGES raise ValueError (a
+    typo'd caller must not silently disable its own check); fields in FIELD_RANGES but absent from the mapping are skipped. NaN/Inf is
     always a violation regardless of the declared bounds.
 
     `albedo_max` tightens the albedo upper bound: the M1 neutral path keeps the
@@ -136,6 +136,10 @@ def validate_ranges(field_arrays: dict, albedo_max: float = 4.0) -> list[str]:
     asserts the result, so an out-of-contract attribute fails the stage.
     """
     import numpy as np
+    unknown = sorted(set(field_arrays) - set(FIELD_RANGES))
+    if unknown:
+        raise ValueError(f"validate_ranges: unknown field key(s) {unknown}; "
+                         f"known: {sorted(FIELD_RANGES)}")
     ranges = dict(FIELD_RANGES)
     for ch in ("albedo_r", "albedo_g", "albedo_b"):
         lo, _ = ranges[ch]

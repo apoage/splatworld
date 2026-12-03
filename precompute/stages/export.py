@@ -136,6 +136,16 @@ def shortest_axis_normals(scales_log, quats):
     return normals.astype(np.float32)
 
 
+def _refuse(out_path: str, reason: str):
+    """Fail-closed refusal: write metrics_export_refused.json (reason inspectable),
+    leave any prior asset.ply / metrics_export.json untouched, exit nonzero."""
+    d = os.path.dirname(os.path.abspath(out_path))
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "metrics_export_refused.json"), "w") as f:
+        json.dump({"stage": "export", "refused": True, "refused_reason": reason}, f, indent=2)
+    raise SystemExit(f"[export] FATAL: {reason}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--in", dest="inp", required=True, help="standard 3DGS .ply (train_base output)")
@@ -190,6 +200,22 @@ def main():
     else:
         g = ply_io.read_standard_3dgs_ply(args.inp)
 
+    # ---- fail-closed input gate: finite xyz/scale/rot, non-zero quats (T6) ---------
+    # isfinite (NOT isnan): Inf in xyz/scale/rot shipped before. Runs BEFORE prune/any
+    # write; a refusal exits nonzero, leaves a prior asset.ply untouched, and records the
+    # reason in metrics_export_refused.json (never the "ok" metrics_export.json).
+    bad = []
+    for key in ("xyz", "scale", "rot"):
+        arr = np.asarray(g[key])
+        if arr.size and not bool(np.isfinite(arr).all()):
+            bad.append(f"{key}: {int((~np.isfinite(arr)).any(axis=-1).sum())} non-finite row(s)")
+    if not bad and np.asarray(g["rot"]).size:
+        qn = np.linalg.norm(np.asarray(g["rot"], np.float64), axis=1)
+        if bool((qn <= 0.0).any()):
+            bad.append(f"rot: {int((qn <= 0.0).sum())} zero-norm quaternion(s)")
+    if bad:
+        _refuse(args.out, "non-finite/degenerate geometry: " + "; ".join(bad))
+
     # ---- floater prune (documented, metric'd; defaults keep everything) -------
     keep, prune_info = floater_prune_mask(
         g["opacity"], g["scale"], g["xyz"],
@@ -222,6 +248,14 @@ def main():
     # that predates the label stage). "real labels exist" == 'label' key present in the
     # (possibly-pruned) decompose dict — the slice above kept it aligned with geometry.
     label_from_decompose = decompose_mode and ("label" in g)
+    # unknown_labels gate (T6): ids must be in schema.LABELS, checked on the RAW values
+    # BEFORE the uint8 cast (a cast would wrap 256->0 / reject -1 and hide the problem).
+    raw_labels = np.asarray(g["label"]) if label_from_decompose else np.array([args.label])
+    unknown = sorted({int(v) for v in np.unique(raw_labels) if int(v) not in schema.LABELS})
+    if unknown:
+        src = "decompose label column" if label_from_decompose else "--label"
+        _refuse(args.out, f"unknown_labels {unknown} in {src} (schema.LABELS ids: "
+                          f"{sorted(schema.LABELS)})")
     if label_from_decompose:
         label_arr = g["label"].astype(np.uint8)
     else:
