@@ -32,7 +32,7 @@ run.py sets sane defaults if unset.
 """
 from __future__ import annotations
 
-import argparse, os, subprocess, sys, time
+import argparse, json, os, subprocess, sys, time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RAW = os.path.join(REPO, "assets", "raw")
@@ -54,6 +54,33 @@ def _normalize_asset(name: str) -> str:
     if idx != -1:
         n = n[idx + len(prefix):]
     return n.rstrip("/")
+
+
+def _with_decompose(stages):
+    """True when export is driven from decompose.vply in this run (decompose or label
+    in-run; see run_asset)."""
+    return ("decompose" in stages) or ("label" in stages)
+
+
+def _export_overwrite_refusal(name, stages, built_root):
+    """A1-01: message if running `stages` would make `export` overwrite a decompose-built
+    (relightable) asset with the M1 neutral placeholder, else None. Unreadable/absent
+    metrics_export.json -> None (nothing known to protect)."""
+    if "export" not in stages or _with_decompose(stages):
+        return None
+    mpath = os.path.join(built_root, name, "metrics_export.json")
+    try:
+        with open(mpath) as f:
+            m = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not (isinstance(m, dict) and m.get("decompose_mode") is True):
+        return None
+    return (f"refusing: [{name}] built asset is decompose-built (relightable; {mpath} says "
+            f"decompose_mode: true) and `export` without decompose/label in this run would "
+            f"overwrite it with the M1 neutral placeholder and delete asset_env_sh.json. "
+            f"Remedy: include decompose or label in --stages (e.g. --stages label,export), "
+            f"or pass --neutral to deliberately overwrite.")
 
 
 def _cmd(stage, name, gpu, extra, built_root, with_decompose=False):
@@ -112,7 +139,7 @@ def run_asset(name, stages, gpu, extra_by_stage, built_root):
     # the hours-long decompose) reach the asset. `--stages all` stays True; a lone
     # `--stages export` stays neutral (back-compat). If label runs without decompose.vply
     # present, the label stage fails-closed first (it reads decompose.vply before export).
-    with_decompose = ("decompose" in stages) or ("label" in stages)
+    with_decompose = _with_decompose(stages)
     for stage in stages:
         cmd = _cmd(stage, name, gpu, extra_by_stage.get(stage, []), built_root,
                    with_decompose=with_decompose)
@@ -132,10 +159,13 @@ def main():
     ap.add_argument("--all-assets", action="store_true")
     ap.add_argument("--stages", default="all",
                     help="'all' or a comma list; must be in pipeline order "
-                         f"({','.join(STAGE_ORDER)}), each at most once (out-of-order is rejected)")
+                         f"({','.join(STAGE_ORDER)}), each at most once (out-of-order/duplicate is rejected)")
     ap.add_argument("--gpu", type=int, default=0)
     ap.add_argument("--gpus", default="0", help="comma list for --all-assets round-robin")
-    ap.add_argument("--steps", type=int, help="train_base steps override")
+    ap.add_argument("--neutral", action="store_true",
+                    help="export: allow a lone `export` to overwrite a decompose-built "
+                         "(relightable) asset with the M1 neutral placeholder (default: refuse)")
+    ap.add_argument("--steps", type=int, help="train_base steps override (must be > 0)")
     ap.add_argument("--min-psnr", type=float,
                     help="train_base: fail if held-out PSNR falls below this (dB); "
                          "default = train_base's own floor. Used by smoke.sh for a "
@@ -178,7 +208,7 @@ def main():
                          "assets/built/<name>/ (default). Lets smoke/CI runs land in a "
                          "gitignored scratch dir without clobbering tracked metrics.")
     ap.add_argument("--video", help="ingest: source clip (else discovered by asset token)")
-    ap.add_argument("--fps", type=int, help="ingest: frame extraction rate")
+    ap.add_argument("--fps", type=int, help="ingest: frame extraction rate (must be > 0)")
     # strict: unknown flags are a hard error (a typo must not silently become a
     # different experiment). argparse exits nonzero with a clear message.
     args = ap.parse_args()
@@ -194,6 +224,9 @@ def main():
     # export's asset.vply), and a mis-ordered list is more likely a typo than intent;
     # same strictness as unknown flags. Duplicates are rejected too (not increasing).
     idx = [STAGE_ORDER.index(s) for s in stages]
+    for a, b, s in zip(idx, idx[1:], stages[1:]):
+        if a == b:
+            sys.exit(f"--stages: stage '{s}' is listed twice; each stage at most once")
     if any(b <= a for a, b in zip(idx, idx[1:])):
         sys.exit(f"--stages {','.join(stages)} is out of order; stages must follow "
                  f"pipeline order, each at most once: {','.join(STAGE_ORDER)}")
@@ -202,6 +235,9 @@ def main():
     if args.out_root is not None and args.out_root == "":
         sys.exit("--out-root must not be empty (omit it for the default assets/built)")
     built_root = args.out_root if args.out_root is not None else BUILT
+    for flag, val in (("--steps", args.steps), ("--fps", args.fps)):
+        if val is not None and val <= 0:
+            sys.exit(f"{flag} must be > 0 (got {val})")
     ingest_extra = []
     if args.video:
         ingest_extra += ["--video", args.video]
@@ -247,12 +283,24 @@ def main():
              "transmission": transmission_extra}
 
     if args.all_assets:
+        if not os.path.isdir(RAW):
+            sys.exit(f"--all-assets: raw directory not found: {RAW}")
         names = sorted(d for d in os.listdir(RAW)
                        if os.path.isdir(os.path.join(RAW, d, "colmap/dense/sparse_txt")))
-        gpus = [int(g) for g in args.gpus.split(",")]
+        try:
+            gpus = [int(g) for g in args.gpus.split(",")]
+        except ValueError:
+            gpus = []
+        if not gpus:
+            sys.exit(f"--gpus must be a comma list of integers, e.g. 0,1 (got {args.gpus!r})")
         if not names:
             sys.exit(f"--all-assets found no assets under {RAW} "
                      f"(need <name>/colmap/dense/sparse_txt)")
+        if not args.neutral:
+            for n in names:
+                msg = _export_overwrite_refusal(n, stages, built_root)
+                if msg:
+                    sys.exit(msg)
         print(f"[run] {len(names)} assets over gpus {gpus}: {names}")
         # simple sequential round-robin (one asset per gpu at a time)
         ok = True
@@ -270,6 +318,10 @@ def main():
         if not os.path.isdir(raw_dir):
             sys.exit(f"asset raw workspace not found: {raw_dir}\n"
                      f"(pass a name that exists under {RAW}/, e.g. --asset <name>)")
+    if not args.neutral:
+        msg = _export_overwrite_refusal(args.asset, stages, built_root)
+        if msg:
+            sys.exit(msg)
     sys.exit(0 if run_asset(args.asset, stages, args.gpu, extra, built_root) else 1)
 
 

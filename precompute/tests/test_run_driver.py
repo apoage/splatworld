@@ -75,13 +75,107 @@ def test_all_assets_found_ok(driver):
     assert code == 0 and len(calls) == 1
 
 
-def test_zero_steps_passed_through(driver):
-    code, calls = driver("--asset", "a1", "--stages", "train_base", "--steps", "0")
-    assert code == 0
-    assert calls[0][-2:] == ["--steps", "0"]
+def test_duplicate_stage_rejected(driver):
+    code, calls = driver("--asset", "a1", "--stages", "export,export")
+    assert isinstance(code, str) and "listed twice" in code and "export" in code
+    assert calls == []
 
 
-def test_zero_fps_passed_through(driver):
-    code, calls = driver("--asset", "a1", "--stages", "ingest", "--fps", "0")
+@pytest.mark.parametrize("flag,stage", [("--steps", "train_base"), ("--fps", "ingest")])
+@pytest.mark.parametrize("val", ["0", "-3"])
+def test_nonpositive_steps_fps_rejected(driver, flag, stage, val):
+    code, calls = driver("--asset", "a1", "--stages", stage, flag, val)
+    assert isinstance(code, str) and flag in code and "must be > 0" in code
+    assert calls == []
+
+
+def test_positive_steps_fps_pass_through(driver):
+    code, calls = driver("--asset", "a1", "--stages", "train_base", "--steps", "1")
+    assert code == 0 and calls[0][-2:] == ["--steps", "1"]
+    code, calls = driver("--asset", "a1", "--stages", "ingest", "--fps", "2")
+    assert code == 0 and calls[-1][-2:] == ["--fps", "2"]
+
+
+def test_all_assets_missing_raw_dir_clean_error(driver, monkeypatch, tmp_path):
+    monkeypatch.setattr(run, "RAW", str(tmp_path / "nope"))
+    code, calls = driver("--all-assets", "--stages", "export")
+    assert isinstance(code, str) and "raw directory not found" in code
+    assert calls == []
+
+
+@pytest.mark.parametrize("bad", ["", "0,,1", "a"])
+def test_bad_gpus_clean_error(driver, bad):
+    d = driver.raw / "a1" / "colmap/dense/sparse_txt"
+    d.mkdir(parents=True)
+    code, calls = driver("--all-assets", "--stages", "export", "--gpus", bad)
+    assert isinstance(code, str) and "--gpus" in code
+    assert calls == []
+
+
+# ---- A1-01: lone `export` must not clobber a decompose-built asset ----
+def _built(tmp_path, decompose_mode, with_asset=True):
+    import json
+    d = tmp_path / "built" / "a1"
+    d.mkdir(parents=True)
+    if with_asset:
+        (d / "asset.vply").write_bytes(b"x")
+        (d / "asset_env_sh.json").write_text("{}")
+        (d / "metrics_export.json").write_text(json.dumps({"decompose_mode": decompose_mode}))
+    return tmp_path / "built"
+
+
+def test_lone_export_refused_on_decompose_asset(driver, tmp_path):
+    root = _built(tmp_path, True)
+    code, calls = driver("--asset", "a1", "--stages", "export", "--out-root", str(root))
+    assert isinstance(code, str) and "a1" in code and "--neutral" in code
+    assert "decompose" in code
+    assert calls == []
+
+
+def test_lone_export_refused_also_with_transmission(driver, tmp_path):
+    root = _built(tmp_path, True)
+    code, calls = driver("--asset", "a1", "--stages", "export,transmission",
+                         "--out-root", str(root))
+    assert isinstance(code, str) and "--neutral" in code and calls == []
+
+
+def test_all_assets_refused_before_any_subprocess(driver, tmp_path):
+    (driver.raw / "a1" / "colmap/dense/sparse_txt").mkdir(parents=True)
+    (driver.raw / "a0" / "colmap/dense/sparse_txt").mkdir(parents=True)  # a0: fresh
+    root = _built(tmp_path, True)  # a1 relightable
+    code, calls = driver("--all-assets", "--stages", "export", "--out-root", str(root))
+    assert isinstance(code, str) and "a1" in code and calls == []
+
+
+def test_neutral_flag_restores_argv(driver, tmp_path):
+    root = _built(tmp_path, True)
+    code, calls = driver("--asset", "a1", "--stages", "export", "--neutral",
+                         "--out-root", str(root))
+    b = os.path.join(str(root), "a1")
     assert code == 0
-    assert calls[0][-2:] == ["--fps", "0"]
+    assert calls == [[sys.executable, "-m", "precompute.stages.export",
+                      "--in", os.path.join(b, "train_base.ply"),
+                      "--out", os.path.join(b, "asset.vply")]]
+
+
+def test_non_decompose_and_fresh_assets_unaffected(driver, tmp_path):
+    root = _built(tmp_path, False)
+    code, calls = driver("--asset", "a1", "--stages", "export", "--out-root", str(root))
+    assert code == 0 and len(calls) == 1 and "--from-decompose" not in calls[0]
+    fresh = tmp_path / "fresh"
+    n = len(calls)
+    code, calls = driver("--asset", "a1", "--stages", "export", "--out-root", str(fresh))
+    assert code == 0 and len(calls) == n + 1 and "--from-decompose" not in calls[-1]
+
+
+def test_decompose_in_run_not_refused(driver, tmp_path):
+    root = _built(tmp_path, True)
+    code, calls = driver("--asset", "a1", "--stages", "label,export", "--out-root", str(root))
+    assert code == 0 and "--from-decompose" in calls[-1]
+
+
+def test_unreadable_metrics_not_refused(driver, tmp_path):
+    root = _built(tmp_path, True)
+    (root / "a1" / "metrics_export.json").write_text("{not json")
+    code, calls = driver("--asset", "a1", "--stages", "export", "--out-root", str(root))
+    assert code == 0 and len(calls) == 1
