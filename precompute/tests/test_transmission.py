@@ -145,3 +145,60 @@ def test_out_of_range_flag_fails_without_clobber(tmp_path, monkeypatch):
 
     assert out.read_bytes() == sentinel                    # not clobbered
     assert not (tmp_path / "metrics_transmission.json").exists()
+
+
+# ---- T7: non-vacuous accounting gates (audit item 4 / P3) ----
+
+def _clobber_guard(tmp_path, monkeypatch, labels, extra=None):
+    """Run the stage on `labels` expecting SystemExit; assert the prior --out was not clobbered."""
+    inp = tmp_path / "asset.ply"
+    _make_asset(inp, labels)
+    out = tmp_path / "out.ply"
+    out.write_bytes(b"PRIOR")
+    with pytest.raises(SystemExit):
+        _run(monkeypatch, inp, out, extra)
+    assert out.read_bytes() == b"PRIOR"
+    assert not (tmp_path / "metrics_transmission.json").exists()
+
+
+def test_p3_all_out_of_schema_label_fails(tmp_path, monkeypatch):
+    # audit P3 fixture: no leaf/grass, every gaussian label 7 (not in schema.LABELS)
+    assert 7 not in schema.LABELS
+    _clobber_guard(tmp_path, monkeypatch, [7] * 6)
+
+
+def test_any_out_of_schema_label_fails(tmp_path, monkeypatch):
+    _clobber_guard(tmp_path, monkeypatch, _LABELS + [9])
+
+
+def test_n_other_counts_out_of_schema(tmp_path, monkeypatch):
+    # the metric itself must be non-tautological: counts_consistent False when others exist
+    # (observe via the fail message path -> check the helper-level behaviour in metrics when
+    # the gate is the only thing standing; here we just assert in-schema runs report 0).
+    inp = tmp_path / "asset.ply"
+    _make_asset(inp, _LABELS)
+    _run(monkeypatch, inp, tmp_path / "o.ply")
+    m = json.loads((tmp_path / "metrics_transmission.json").read_text())
+    assert m["n_other_label"] == 0 and m["counts_consistent"] is True
+
+
+def test_zero_gaussians_fails(tmp_path, monkeypatch):
+    _clobber_guard(tmp_path, monkeypatch, [])
+
+
+def test_require_foliage_fails_without_foliage(tmp_path, monkeypatch):
+    _clobber_guard(tmp_path, monkeypatch, [0, 0, 3, 4], ["--require-foliage"])
+
+
+def test_no_foliage_ok_by_default(tmp_path, monkeypatch):
+    inp = tmp_path / "asset.ply"
+    _make_asset(inp, [0, 0, 3, 4])
+    _run(monkeypatch, inp, tmp_path / "o.ply")
+    a = ply_io.read_asset_ply(str(tmp_path / "o.ply"))
+    assert float(a.trans.max()) == 0.0
+
+
+def test_require_foliage_passes_with_foliage(tmp_path, monkeypatch):
+    inp = tmp_path / "asset.ply"
+    _make_asset(inp, _LABELS)
+    _run(monkeypatch, inp, tmp_path / "o.ply", ["--require-foliage"])

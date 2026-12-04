@@ -57,6 +57,9 @@ def main():
                     help="constant transmission for leaf (label 2) gaussians, [0,1]")
     ap.add_argument("--trans-grass", dest="trans_grass", type=float, default=0.5,
                     help="constant transmission for grass (label 1) gaussians, [0,1]")
+    ap.add_argument("--require-foliage", dest="require_foliage", action="store_true",
+                    help="fail if the asset has zero leaf/grass gaussians (default off: "
+                         "foliage-free assets such as cactus are legitimate)")
     args = ap.parse_args()
 
     # explicit empty-string reject (NOT `or`): --out "" must not silently rewrite --in.
@@ -101,7 +104,8 @@ def main():
         }
     # Out-of-schema labels (id not in schema.LABELS) — surfaced so no Gaussian is
     # silently dropped from the accounting (total-consistency: counted + other == n).
-    n_other = int(n - counted)
+    # Counted independently of `counted` so counts_consistent is a real check, not n-n.
+    n_other = int((~np.isin(label, list(schema.LABELS.keys()))).sum())
     tmin = float(trans.min()) if n else 0.0
     tmax = float(trans.max()) if n else 0.0
 
@@ -141,6 +145,15 @@ def main():
     # ---- fail-closed gates: the metric that FAILS if the stage broke (CLAUDE.md) ----
     # All run BEFORE any write, so a broken run exits nonzero WITHOUT clobbering a prior
     # good asset.ply / metrics. raise SystemExit (not assert) => survives `python -O`.
+    if n == 0:
+        raise SystemExit("[transmission] FATAL: asset has zero gaussians")
+    if n_other:
+        bad = sorted(int(v) for v in np.unique(label[~np.isin(label, list(schema.LABELS.keys()))]))
+        raise SystemExit(f"[transmission] FATAL: {n_other} gaussians have out-of-schema "
+                         f"label ids {bad} (valid: {sorted(schema.LABELS)})")
+    if args.require_foliage and (per_label["leaf"]["count"] + per_label["grass"]["count"]) == 0:
+        raise SystemExit("[transmission] FATAL: --require-foliage set but asset has zero "
+                         "leaf/grass gaussians")
     if metrics["any_nan"]:
         raise SystemExit("[transmission] FATAL: NaN/Inf in assigned trans")
     # POSITIVE gate: requested foliage trans actually landed on its label (fires on a
