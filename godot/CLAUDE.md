@@ -6,8 +6,8 @@ plugin, plus our relight compute pass (M2+). Requires the Forward+ backend.
 | Path | What |
 |---|---|
 | `addons/gdgs/` | **VENDORED** GDGS @ `be61f8f` (v2.2.0, MIT). Do NOT edit except via diffs logged in `docs/decisions.md`. |
-| `relight/` | Our compute shaders (`.glsl`) + GDScript glue + tools (`smoke_test.gd`, `render_probe.gd`, `render_foliage.gd`). |
-| `scenes/` | Scene files. |
+| `relight/` | Our compute shaders (`.glsl`) + GDScript glue + tools (`smoke_test.gd`, `relight_smoke.gd`, `carpet_smoke.gd`, `splat_studio_smoke.gd`, `string_guard_gate.gd`, `render_*.gd`, `*_perf.gd`). |
+| `scenes/` | `single_asset.tscn`, `viewer.tscn` (the carpet is built at runtime by `relight/carpet_loader.gd`). |
 | `gs_assets/` | Local sample / trained `.ply` splats (gitignored). |
 
 ## Gotchas / rules
@@ -18,7 +18,7 @@ plugin, plus our relight compute pass (M2+). Requires the Forward+ backend.
 - GDGS **centers** imported data and applies a **conditional −180° Z correction** to new
   nodes (`gaussian_splat_node.gd::_apply_default_orientation_if_needed` — fires in
   `_enter_tree` ONLY if the node transform is ≈identity; meant for raw y-down 3DGS plys).
-  Our `.relightply` is already Godot-convention, so every relight code path MUST set
+  Our `.vply` is already Godot-convention, so every relight code path MUST set
   `transform = Transform3D.IDENTITY` AFTER `add_child` to suppress it (D3 rule; controller
   fixed 2026-07-14 after the grounded asset rendered upside down). This is node-side scene
   setup, not a plugin patch — the export matrix stays the ONE data conversion; a wrong-DATA
@@ -51,5 +51,5 @@ a NEW resource object = the dedupe misses = duplicate VRAM upload + wrong offset
 single global material buffer, so MIXED scenes (carpet + other material-owners) have an unresolved
 ownership question (gated to Moon-Stone); a pure carpet of your own nodes is fine today.
 
-**Status:** M0 done (render path + bidirectional occlusion). M2 = insert one relight compute
-pass into the GDGS pipeline + a relight importer for the extended schema.
+**Status:** M0 (render path + occlusion), M2 (relight compute pass + `.vply` importer), M3 (transmission)
+and M4 (instanced carpet) mechanism shipped; M5 (wind, mode B) is stretch. Ranked open work: `tasks/QUEUE.md`.

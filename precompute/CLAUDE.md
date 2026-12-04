@@ -10,9 +10,14 @@ scripts; each writes a `metrics.json`. Runs in the `splat-relight` conda env (cu
 | `core/ply_header.py` | The ONE PLY *header* parser, split out stdlib-only (no numpy) so Blender's bundled interpreter can share it — `ply_io` imports it as `_parse_header`. Header only; never the body. |
 | `core/colmap_io.py` | COLMAP TXT model reader (intrinsics, world→cam poses, SfM points). |
 | `stages/train_base.py` | Vanilla 3DGS via gsplat (`rasterization` + `DefaultStrategy`). |
+| `stages/ingest.py` | Frame extraction + COLMAP SfM (separate `colmap` env). |
+| `stages/decompose.py` | Inverse rendering (GI-GS-style port onto gsplat; vendored env-BRDF in `vendor/gigs/`): per-Gaussian albedo/normal/rough + SH env light; re-render PSNR gate vs `train_base`. Writes `decompose.vply`. |
+| `stages/label.py` | Heuristic v1 (height + color) per-Gaussian material label (ground/grass/leaf/bark/opaque). |
+| `stages/transmission.py` | Constant-per-label `trans` for grass/leaf, rewritten on the built `asset.vply` (no coord change). |
+| `tools/` | Not stages: `clean_relight`, `vanilla_to_relight`, `relight_to_vanilla`, `refresh_baseline` (cleaned-cloud baseline), `gaussian_twinkle` (normal-quality metric), `carpet_export_core` (pure half of the Blender carpet exporter). |
 | `stages/export.py` | Standard-3DGS PLY → extended schema. **Coordinate conversion happens here, exactly once.** |
-| `run.py` | Driver: `--asset --stages --gpu`; round-robin for the trader 4×3090. |
-| `tests/` | Golden tests (ply_io round-trip, coord invariance). Run before schema/decompose changes. |
+| `run.py` | Driver: `--asset --stages --gpu`; stage order `ingest,train_base,decompose,label,export,transmission`; `--all-assets` rotates GPUs sequentially (not concurrent). |
+| `tests/` | Golden tests (ply_io, coord invariance, decompose, label, transmission, run driver, Blender carpet export, ...). Run before schema/decompose changes. |
 
 ## Gotchas / rules
 - Run gsplat with `CUDA_HOME=$CONDA_PREFIX TORCH_CUDA_ARCH_LIST=8.6` (JIT compile). Full recipe: `docs/decisions.md`.
@@ -24,4 +29,4 @@ scripts; each writes a `metrics.json`. Runs in the `splat-relight` conda env (cu
 - COLMAP runs in a SEPARATE `colmap` conda env (`conda run -n colmap ...`); GPU flags are `FeatureExtraction.use_gpu` / `FeatureMatching.use_gpu` on this COLMAP (4.1.0).
 - Every stage asserts a metric that would FAIL if it broke (count / NaN / re-render PSNR).
 
-**Status:** M1 done (`train_base` + `export`). M2 `decompose` is next — gated on DECISIONS **D1**.
+**Status:** M1 done; `decompose` (D1 decided), `label`, `transmission` shipped; built assets are `asset.vply`; the exporter writes schema v2 (`core/schema.py` SCHEMA_VERSION=2) but the current built hero assets (`assets/built/*/asset.vply`, `godot/gs_assets/*.vply`) are still v1 (`splat_relight_schema 1`, metrics_export `schema_version` 1; re-export pending, GOALS G16). Current state: `docs/decisions.md` + `tasks/QUEUE.md`.

@@ -1,6 +1,6 @@
 # CLAUDE.md — splat-relight
 
-Relightable Gaussian-splat foliage tech demo in **Godot 4.4+**, built from the user's
+Relightable Gaussian-splat foliage tech demo in **Godot 4.7** (Forward+), built from the user's
 **photogrammetry datasets**, with an **offline precompute pipeline** that produces
 delit, labeled, relightable splat assets.
 
@@ -27,7 +27,7 @@ config in `.dark-factory/config.json`.
 
 ## Deliverables (definition of done)
 
-1. `precompute/` — CLI pipeline: raw multi-view images → `assets/built/<name>/asset.ply`
+1. `precompute/` — CLI pipeline: raw multi-view images → `assets/built/<name>/asset.vply`
    (extended schema below) + metrics. One command rebuilds an asset end to end.
 2. `godot/` — demo project: a ground carpet of instanced foliage splat blocks +
    a few mesh objects, one orbiting directional light, UI toggles for
@@ -144,16 +144,17 @@ the `.vply` splat bytes, which are already Godot-convention by conversion 1.
 ```
 precompute/
   core/          # ply_io.py, gaussian math, metrics, schema constants
-  stages/        # ingest.py train_base.py decompose.py label.py transmission.py bake_basis.py export.py
+  stages/        # ingest.py train_base.py decompose.py label.py export.py transmission.py  (bake_basis = M5 stretch, not built)
+  tools/         # clean_relight, vanilla_to_relight, relight_to_vanilla, refresh_baseline, carpet_export_core, ...
   tests/         # golden tests (see Validation)
   run.py         # driver: --asset --stages --gpu, round-robin dispatch
 godot/
   addons/gdgs/   # vendored plugin (MIT, attribute upstream)
   relight/       # our compute shaders (.glsl), GDScript glue, smoke_test.gd
-  scenes/        # single_asset.tscn, carpet.tscn
+  scenes/        # single_asset.tscn, viewer.tscn (carpet is built at runtime by relight/carpet_loader.gd; no carpet.tscn)
 assets/
   raw/<name>/    # user photogrammetry inputs — GITIGNORED, never committed
-  built/<name>/  # asset.ply, preview/, metrics.json (< 200 MB each)
+  built/<name>/  # asset.vply, preview/, metrics.json (< 200 MB each)
 docs/decisions.md  # append-only log: every architecture change + plugin diff
 ```
 
@@ -161,7 +162,7 @@ docs/decisions.md  # append-only log: every architecture change + plugin diff
 - **M0** — GDGS renders one of the user's existing vanilla splats in Godot beside a
   mesh cube; occlusion correct both directions. (Validates the whole render path first.)
 - **M1** — `train_base` + `export` reproduce the M0 asset end to end from raw images
-  on the 5090s. (Validates env + sm_120 build.)
+  on Ampere sm_86/cu124 (per D0). (Validates env + build.)
 - **M2** — `decompose` outputs a neutral asset; Godot relight pass with one orbiting
   directional light; visible relighting; ambient term prevents black shadows.
 - **M3** — transmission: backlit grass/leaf glow when light is behind; UI toggle.
@@ -177,8 +178,9 @@ docs/decisions.md  # append-only log: every architecture change + plugin diff
 - `precompute/tests/`: golden test — tiny synthetic asset (~50 Gaussians) with known
   albedo and light; `decompose` must recover albedo within tolerance. Run before any
   change to decompose.
-- Godot: `godot --headless --script relight/tools/smoke_test.gd` prints splat count,
-  buffer checksums, frame time; exits nonzero on failure. Screenshots (via Godot MCP
+- Godot: `smoke_test.gd` (M0 data gate, headless) prints `is GaussianResource`, `point_count`/buffer
+  lengths, AABB, `xyz_checksum` and `SMOKE_RESULT PASS|FAIL`; exits nonzero on failure. It does NOT
+  print frame time (perf is measured by the separate `*_perf.gd` tools on a real display). Screenshots (via Godot MCP
   if configured) are for human eyeballing only — never a pass/fail gate.
 - Rule: **no stage is "done" without a metric that would fail if it broke.**
 
@@ -197,12 +199,35 @@ docs/decisions.md  # append-only log: every architecture change + plugin diff
 ## Commands (keep current as implemented)
 ```
 python precompute/run.py --asset <name> --stages all --gpu 0      # bare name under assets/raw/
-python precompute/run.py --all-assets --stages export --gpus 0,1,2,3   # SEQUENTIAL GPU rotation (parallel dispatch = TODO)
-~/godot/godot --path godot --headless --script res://relight/tools/smoke_test.gd
+python precompute/run.py --all-assets --stages all --gpus 0,1,2,3 # SEQUENTIAL GPU rotation (parallel dispatch = TODO)
+~/godot/godot --path godot --headless --script res://relight/tools/smoke_test.gd          # M0 data gate (cactus .ply)
+~/godot/godot --path godot --headless --script res://relight/tools/relight_smoke.gd       # extended-asset importer/buffer gate
+~/godot/godot --path godot --headless --script res://relight/tools/carpet_smoke.gd
+~/godot/godot --path godot --headless --script res://relight/tools/splat_studio_smoke.gd
+~/godot/godot --path godot --headless --script res://relight/tools/string_guard_gate.gd
 conda run -n splat-relight python -m pytest precompute/tests -q
+```
+Godot smokes: pass = exit 0 and no output line starting `SCRIPT ERROR`.
+Stage order is fixed (`ingest,train_base,decompose,label,export,transmission`; out-of-order or
+duplicate `--stages` is rejected). `--stages export` alone is the M1 *neutral* path: on a
+decompose-built asset it would replace the relightable `asset.vply` with the neutral placeholder.
+Shipped contract (T18): **`run.py`** (not the export stage) refuses a lone `export` over a
+decompose-built asset (`decompose_mode: true` in `metrics_export.json`; `_export_overwrite_refusal` in
+`precompute/run.py`, both `--asset` and `--all-assets` paths) unless `--neutral` (`run.py --help`: "allow a lone
+`export` to overwrite a decompose-built (relightable) asset with the M1 neutral placeholder (default: refuse)").
+The refusal keys off `decompose_mode` only and is skipped when `decompose`/`label` is in `--stages`; a direct
+`python -m precompute.stages.export` call has no such guard.
+
+Blender tests (`test_blender_carpet_export.py`) locate Blender via `SPLAT_BLENDER` (explicit,
+never falls through) → `PATH` → `/snap/bin/blender`; absent Blender SKIPS them unless
+`REQUIRE_BLENDER=1`, which makes absence a failure. If `conda` is not on PATH, prefix
+`PATH=$HOME/miniconda3/bin:$PATH`:
+```
+PATH=$HOME/miniconda3/bin:$PATH REQUIRE_BLENDER=1 SPLAT_BLENDER=$(which blender) \
+  conda run -n splat-relight python -m pytest precompute/tests/test_blender_carpet_export.py -q
 ```
 
 ## Open items (day-one questions — all resolved; open questions live ONLY in tasks/DECISIONS.md)
 - [x] Datasets: described in `docs/decisions.md` (clips in `datasets/pixel4/`, no poses — fresh SfM per D0)
-- [x] Inverse-rendering implementation for `decompose` → tracked as DECISIONS **D1** (the open wall)
+- [x] Inverse-rendering implementation for `decompose` → decided (GI-GS-style port onto gsplat; see `docs/decisions.md` / DECISIONS D1)
 - [x] Godot 4.7-stable; GDGS pinned @ `be61f8f` v2.2.0 (D0b; `godot/addons/gdgs/VENDORED_COMMIT.txt`)
