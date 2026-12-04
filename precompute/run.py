@@ -130,7 +130,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--asset", help="asset name under assets/raw/")
     ap.add_argument("--all-assets", action="store_true")
-    ap.add_argument("--stages", default="all")
+    ap.add_argument("--stages", default="all",
+                    help="'all' or a comma list; must be in pipeline order "
+                         f"({','.join(STAGE_ORDER)}), each at most once (out-of-order is rejected)")
     ap.add_argument("--gpu", type=int, default=0)
     ap.add_argument("--gpus", default="0", help="comma list for --all-assets round-robin")
     ap.add_argument("--steps", type=int, help="train_base steps override")
@@ -188,6 +190,13 @@ def main():
     for s in stages:
         if s not in STAGE_ORDER:
             sys.exit(f"stage '{s}' not implemented yet (have: {STAGE_ORDER})")
+    # Reject (don't silently reorder): stages are data-dependent (transmission rewrites
+    # export's asset.vply), and a mis-ordered list is more likely a typo than intent;
+    # same strictness as unknown flags. Duplicates are rejected too (not increasing).
+    idx = [STAGE_ORDER.index(s) for s in stages]
+    if any(b <= a for a, b in zip(idx, idx[1:])):
+        sys.exit(f"--stages {','.join(stages)} is out of order; stages must follow "
+                 f"pipeline order, each at most once: {','.join(STAGE_ORDER)}")
     # explicit None check (NOT `or`): --out-root "" must not silently fall back to
     # the TRACKED assets/built and dirty the tree — reject an empty string instead.
     if args.out_root is not None and args.out_root == "":
@@ -196,10 +205,10 @@ def main():
     ingest_extra = []
     if args.video:
         ingest_extra += ["--video", args.video]
-    if args.fps:
+    if args.fps is not None:
         ingest_extra += ["--fps", str(args.fps)]
     train_base_extra = []
-    if args.steps:
+    if args.steps is not None:
         train_base_extra += ["--steps", str(args.steps)]
     if args.min_psnr is not None:
         train_base_extra += ["--min-psnr", str(args.min_psnr)]
@@ -241,6 +250,9 @@ def main():
         names = sorted(d for d in os.listdir(RAW)
                        if os.path.isdir(os.path.join(RAW, d, "colmap/dense/sparse_txt")))
         gpus = [int(g) for g in args.gpus.split(",")]
+        if not names:
+            sys.exit(f"--all-assets found no assets under {RAW} "
+                     f"(need <name>/colmap/dense/sparse_txt)")
         print(f"[run] {len(names)} assets over gpus {gpus}: {names}")
         # simple sequential round-robin (one asset per gpu at a time)
         ok = True
