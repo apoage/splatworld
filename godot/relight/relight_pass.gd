@@ -61,6 +61,7 @@ const BINDING5_BYTES := FLASH_BYTES + CAM_SIGN_BYTES # 224
 # / relight_ply_loader constant; ENV_DC_EPS guards a ~0 (or negative) DC luma.
 const SH_C0 := 0.28209479177387814
 const ENV_DC_EPS := 1e-8
+const FLOAT32_MAX := 3.4028234663852886e38
 
 enum { MODE_RAW = 0, MODE_RELIT = 1 }
 
@@ -195,9 +196,15 @@ static func set_env_sh(coeffs_rgb: PackedFloat32Array) -> void:
 	b.resize(ENV_SH_BYTES)
 	for i in ENV_SH_COEFFS:
 		var o := i * 16
-		b.encode_float(o + 0, coeffs_rgb[i * 3 + 0] * s)
-		b.encode_float(o + 4, coeffs_rgb[i * 3 + 1] * s)
-		b.encode_float(o + 8, coeffs_rgb[i * 3 + 2] * s)
+		# Check AFTER scaling: a finite float32 coeff x s can still exceed float32 max (encode_float
+		# then stores inf) and the shader has no guard -> scene-wide NaN ambient. Fall back to flat.
+		for j in 3:
+			var scaled := coeffs_rgb[i * 3 + j] * s
+			if not is_finite(scaled) or absf(scaled) > FLOAT32_MAX:
+				push_warning("[relight] set_env_sh: coeff [%d][%d] non-finite/overflows after normalisation -> flat ambient fallback" % [i, j])
+				clear_env_sh()
+				return
+			b.encode_float(o + j * 4, scaled)
 		b.encode_float(o + 12, 0.0)
 	_env_bytes = b
 	_env_active = 1

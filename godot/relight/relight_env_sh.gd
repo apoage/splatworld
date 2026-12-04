@@ -29,6 +29,12 @@ const EXPECTED_FRAME := "godot_post_flip"
 # Set RELIGHT_NO_ENV_SH=1 to force the flat-ambient fallback (ignore any sidecar).
 # Used by the render gate to toggle the sidecar off for the sidecar-vs-flat proof.
 const DISABLE_ENV_VAR := "RELIGHT_NO_ENV_SH"
+# Magnitude bound for a sidecar coefficient cell. Real c_lm = (A_l/pi)*L_lm of a captured
+# environment are O(1) (HDR sun peaks reach ~1e3-1e4); 1e6 leaves ~2 decades of headroom while
+# keeping the DC-normalisation scale (<= 1/ENV_DC_EPS = 1e8 in RelightPass) times any accepted
+# cell (<= 1e14) astronomically far from float32 max (3.4e38). Cells beyond it (or that round
+# to inf in float32) are corrupt, not data.
+const MAX_COEFF_ABS := 1.0e6
 
 
 # Sidecar path for an asset path (whether or not the file exists).
@@ -95,5 +101,15 @@ static func load_coeffs(asset_path: String) -> PackedFloat32Array:
 			if not is_finite(v):
 				push_warning("[relight] env-SH sidecar %s: non-finite coeff at [%d][%d] -> flat ambient fallback" % [path, i, j])
 				return PackedFloat32Array()
+			# is_finite() is a float64 test: 1e39 passes it yet becomes inf in the
+			# PackedFloat32Array below. Check the bound AND the float32-rounded value.
+			if absf(v) > MAX_COEFF_ABS:
+				push_warning("[relight] env-SH sidecar %s: coeff at [%d][%d] magnitude > %s -> flat ambient fallback" % [path, i, j, MAX_COEFF_ABS])
+				return PackedFloat32Array()
 			out[i * 3 + j] = v
+			# UNREACHABLE defence-in-depth: |v| <= MAX_COEFF_ABS (1e6) << float32 max (3.4e38), so the
+			# store cannot overflow; kept (cheap) in case MAX_COEFF_ABS is ever raised past float32 range.
+			if not is_finite(out[i * 3 + j]):
+				push_warning("[relight] env-SH sidecar %s: coeff at [%d][%d] overflows float32 -> flat ambient fallback" % [path, i, j])
+				return PackedFloat32Array()
 	return out
