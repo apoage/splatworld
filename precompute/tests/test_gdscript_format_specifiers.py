@@ -1,13 +1,12 @@
-"""Static gate: GDScript's `%` operator supports only s c d o x X f v (+ flags/width/precision, %%).
-`%e`/`%g`/... log an engine "String formatting error" and push the raw template (message lost).
-Scans every string literal followed by `%` under godot/relight/**/*.gd."""
+"""Static gate: GDScript `%` supports only s c d o x X f v with flags [-+0], width/precision (or `*`), %%.
+`%e`/`%g`/space/`#` flags log an engine "String formatting error" and push the raw template (message lost).
+Strictly scans EVERY string literal under godot/relight/**/*.gd; literal prose `%` must be written `%%`."""
 import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2] / "godot" / "relight"
-SUPPORTED = set("scdoxXfv")
-SPEC = re.compile(r"%(?:%|[-+ #0*]*\d*(?:\.\d*)?([A-Za-z]))")
-OPERATOR = re.compile(r"\s*%(?!=)")  # `%` operator after a literal (not `%=`)
+# Godot 4.7 grammar (probed by R16): flags only [-+0] (space and `#` are REJECTED), width/precision may be `*`.
+SPEC = re.compile(r"%(?:%|[-+0]*(?:\d+|\*)?(?:\.(?:\d*|\*))?-?[scdoxXfv])")
 
 
 def _literals(src: str):
@@ -36,14 +35,19 @@ def _literals(src: str):
 
 
 def scan_source(src: str, name: str = "<src>"):
+    """Strict: EVERY string literal is checked (covers parenthesised/continued templates);
+    any `%` that is not a valid spec must be written `%%`."""
     hits = []
-    for _s, e, body in _literals(src):
-        if not OPERATOR.match(src, e):
-            continue
-        for m in SPEC.finditer(body):
-            if m.group(1) and m.group(1) not in SUPPORTED:
-                line = src.count("\n", 0, _s) + 1
-                hits.append(f"{name}:{line}: unsupported format specifier {m.group(0)!r}")
+    for _s, _e, body in _literals(src):
+        i = body.find("%")
+        while i >= 0:
+            m = SPEC.match(body, i)
+            if m:
+                i = body.find("%", m.end())
+                continue
+            line = src.count("\n", 0, _s) + 1 + body.count("\n", 0, i)
+            hits.append(f"{name}:{line}: unsupported format specifier {body[i:i + 6]!r}")
+            i = body.find("%", i + 1)
     return hits
 
 
@@ -56,9 +60,24 @@ def test_no_unsupported_gdscript_format_specifiers():
     assert not hits, "unsupported GDScript format specifiers:\n" + "\n".join(hits)
 
 
-def test_scanner_detects_and_accepts():
-    assert scan_source('x = "a %g b" % v\n')
-    assert scan_source('x = "err %.3e" % v\n')
-    assert not scan_source('x = "ok %.3f %d %s %x %%" % [a, b, c, d]\n')
-    assert not scan_source('x = "100%e not operand"\n')  # no % operator follows
+ACCEPTED = ["%*d", "%-5d", "%+.2f", "%v", "%%", "%05d", "%.*f", "%c", "%o", "%s", "%x", "%X", "%5-d"]
+REJECTED = ["%e", "%g", "%E", "%i", "%5.2q", "% d", "%#x", "%.*e", "%.3e", "50% done", "100%"]
+
+
+def test_scanner_spec_table():
+    for t in ACCEPTED:
+        assert not scan_source(f'x = "a {t} b" % v\n'), t
+    for t in REJECTED:
+        assert scan_source(f'x = "a {t} b" % v\n'), t
+
+
+def test_scanner_covers_all_literals_and_forms():
+    assert scan_source('x = ("a %e " + "b") % 1.0\n')  # paren-concat template
+    assert scan_source('x = "n=% d" % 3\n')
+    assert scan_source('x = "n=%#x" % 3\n')
+    assert scan_source('x = "err %.*e" % [3, v]\n')
+    assert scan_source('x = "a %g \\\n b" % v\n')  # backslash line continuation inside literal
+    assert scan_source('var t = "a %g"\n')  # template held in a var
+    assert scan_source('x = "a %e"\n' ) and scan_source("x = 'a %g' % v\n")
     assert not scan_source('# "%g" % v\n')
+    assert not scan_source('x = "ok %.3f %d %s %x %%" % [a, b, c, d]\n')
