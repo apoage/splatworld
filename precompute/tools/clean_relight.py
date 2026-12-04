@@ -1,4 +1,4 @@
-"""clean_relight — remove/decimate splats in an extended `.relightply` asset.
+"""clean_relight — remove/decimate splats in an extended `.vply` asset.
 
 Reads ONE `splat_relight_schema` asset, applies a combined KEEP mask built from a
 set of independently-toggleable removal filters, and writes a smaller cleaned /
@@ -38,8 +38,8 @@ Gates (CLAUDE.md: no tool is done without a metric that FAILS if it broke):
 
 Example (mint a decimated carpet variant from a hero):
     python -m precompute.tools.clean_relight \
-        --in  assets/built/pixel5_a/asset.relightply \
-        --out assets/built/pixel5_a/variant_lo.relightply \
+        --in  assets/built/pixel5_a/asset.vply \
+        --out assets/built/pixel5_a/variant_lo.vply \
         --prune-opacity 0.05 --prune-scale-std 2.0 --crop-min ,-0.02,
 """
 from __future__ import annotations
@@ -276,8 +276,8 @@ def gate_output(g: ply_io.AssetGaussians) -> list[str]:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--in", dest="inp", required=True, help="input .relightply (extended schema)")
-    ap.add_argument("--out", required=True, help="output cleaned/decimated .relightply")
+    ap.add_argument("--in", dest="inp", required=True, help="input .vply (extended schema)")
+    ap.add_argument("--out", required=True, help="output cleaned/decimated .vply")
     ap.add_argument("--metrics", default=None,
                     help="metrics json path (default: metrics_clean.json beside --out)")
     ap.add_argument("--allow-empty", dest="allow_empty", action="store_true",

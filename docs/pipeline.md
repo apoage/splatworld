@@ -47,12 +47,13 @@ that file, not a screenshot, is the pass/fail signal.
 | `ingest` | a clip under `datasets/` | `assets/raw/<name>/colmap/dense/{sparse_txt,images}` | `metrics_ingest.json` — frames registered, reprojection error |
 | `train_base` | raw `sparse_txt` + `images` | `assets/built/<name>/train_base.ply` | `metrics_train_base.json` — held-out PSNR ≥ `--min-psnr`, count, NaN checks |
 | `decompose` | `train_base.ply` + views | `assets/built/<name>/decompose.vply` + `env_sh.json` | `metrics_decompose.json` — re-render PSNR within **1.5 dB** of `train_base` (else the decomposition is wrong) |
+| `label` | `decompose.vply` | `decompose.vply` (rewrites the `label` column in place) | `metrics_label.json` — label distribution check; fails if the heuristic (height + albedo colour) collapsed to one blanket label |
 | `export` | `train_base.ply` (+ `decompose.vply`, `env_sh.json`) | `assets/built/<name>/asset.vply` (+ `asset_env_sh.json`, the Godot-frame ambient sidecar) | `metrics_export.json` — schema/range/NaN + the one COLMAP→Godot flip |
 | `transmission` | `asset.vply` | `asset.vply` (rewrites `trans` in place) | `metrics_transmission.json` — per-label `trans` assignment |
 
-`--stages all` = `ingest,train_base,decompose,export,transmission` (in that order).
-`label` and `bake_basis` are not implemented yet. The extended per-Gaussian schema those
-stages fill in (`albedo/normal/rough/trans/label`) is the contract — its fields and rules
+`--stages all` = `ingest,train_base,decompose,label,export,transmission` (in that order).
+`bake_basis` (mode B) is not implemented yet. The extended per-Gaussian schema the stages
+fill in (`albedo/normal/rough/trans/label`) is the contract — its fields and rules
 live in `CLAUDE.md` and `precompute/core/schema.py`; not repeated here.
 
 ---
@@ -93,11 +94,16 @@ Whether the exported asset is **relightable** depends on one thing: is `decompos
 
 ### Reproduce M1 on `pxl_144634`
 
-The raw workspace for `pxl_144634` already exists in the repo, so `ingest` resumes (it
-backfills completed steps rather than re-running SfM):
+The raw workspace for `pxl_144634` exists on the author's machine only (`assets/raw/` is
+gitignored and not in a fresh clone), so there `ingest` resumes (it backfills completed
+steps rather than re-running SfM). On a fresh clone `run.py` exits early (no raw workspace,
+and the source clips under `datasets/` are not published) — see the *Fresh clip* note below.
+`assets/built/pxl_144634/` is a decompose-built (relightable) asset, so `run.py` refuses a
+lone `export` over it; this M1 reproduction deliberately overwrites it with the neutral
+placeholder, hence `--neutral` (use `--out-root` below to avoid that):
 
 ```bash
-python precompute/run.py --asset pxl_144634 --stages ingest,train_base,export --gpu 0
+python precompute/run.py --asset pxl_144634 --stages ingest,train_base,export --gpu 0 --neutral
 ```
 
 Output lands in `assets/built/pxl_144634/`: `train_base.ply`, `asset.vply`, and the
@@ -114,8 +120,13 @@ gaussians, ~21.7 dB held-out PSNR.
 > ```bash
 > python -m precompute.stages.ingest --asset pxl_131945 \
 >     --video datasets/pixel4/PXL_20260711_131945488.LS.mp4 --fps 10
-> python precompute/run.py --asset pxl_131945 --stages train_base,export --gpu 0
+> python precompute/run.py --asset pxl_131945 --stages train_base,export --gpu 0 --neutral
 > ```
+> (`run.py` refuses a lone `export` (an `export` run without `decompose`/`label`) when
+> `assets/built/<name>/asset_env_sh.json` exists, or when `asset.vply` exists and
+> `metrics_export.json` says `decompose_mode: true` or is unreadable. The sidecar is tracked, so a
+> fresh clone is refused too, even with no `asset.vply` on disk — hence `--neutral`; on a fresh
+> asset dir it is harmless.)
 
 ### The full relightable asset (M2)
 
@@ -125,6 +136,25 @@ python precompute/run.py --asset pxl_144634 --stages all --gpu 0
 # or just add decomposition on top of an existing train_base.ply:
 python precompute/run.py --asset pxl_144634 --stages decompose,export --gpu 0
 ```
+
+> **These do NOT reproduce the shipped hero assets.** `run.py` hard-codes
+> `--in <built>/train_base.ply` for `decompose` (`precompute/run.py:120`) — not the hand-cleaned
+> `train_base_clean.ply` — and has no `--max-sign-opposition` passthrough (no such flag in
+> `run.py`; `decompose.py:726` defaults it to `0.05`, the shipped assets used `0.35`), so on
+> these clouds the 5% sign-opposition gate refuses. Manual recipe (see the Disclosure
+> below and `DECISIONS` D7 in `tasks/DECISIONS.md`): call `python -m precompute.stages.decompose --in
+> <built>/train_base_clean.ply --sparse … --images … --out <built>/decompose.vply --env-out
+> <built>/env_sh.json --max-sign-opposition 0.35` directly (mirror the argument set at
+> `run.py:118-125`), then `run.py --stages label,export,transmission`. Prerequisite: a newly
+> cleaned cloud first needs `precompute/tools/refresh_baseline.py` to write
+> `metrics_train_base_clean.json` — `decompose` reads its baseline PSNR from
+> `metrics_<in-stem>.json` and its always-on 1.5 dB gate REJECTS if that file is missing
+> (`decompose.py:342-345`, `452-462`). That file is tracked for both heroes. The shipped heroes
+> predate `label` (no `metrics_label.json`; `metrics_export.json` has a blanket `label: 2`;
+> the `transmission` leaf count is every Gaussian), so their export was a manual
+> `export --from-decompose … --env-sh …` followed by `transmission` (trans = 0.5, commit
+> `05e15da`). Following the recipe above therefore yields heuristic `label` values and
+> per-label `trans`, not the shipped blanket label 2 / uniform 0.5.
 
 ### The knobs that matter
 
@@ -224,11 +254,22 @@ Prints `SMOKE OK (<n>s)` and exits 0, or names the failing stage and dumps the l
 lines. On a fresh clone with no local clip it prints a **loud** `SMOKE SKIPPED` (a skipped
 smoke is not a green one; set `SMOKE_REQUIRE_ASSET=1` to make the skip a hard failure).
 
-Unit layer only (seconds, includes the `decompose` golden test):
+Unit layer only (about 90 s; the `decompose` golden test needs CUDA and skips without it):
 
 ```bash
 conda run -n splat-relight python -m pytest precompute/tests -q
 ```
+
+### Disclosure — how the shipped hero assets were produced
+
+The shipped hero assets (`pxl_144634`, `pxl_131945`) were decomposed from a **hand-cleaned**
+`train_base_clean.ply` (SuperSplat cleanup, -42% / -50% gaussians), with
+`--max-sign-opposition 0.35` (the 5% default gate trips at ~29-32% signed-normal opposition;
+DECISIONS D7 accepts ~30% as a middle-distance property). Held-out PSNR, `pxl_144634`
+(from `assets/built/pxl_144634/metrics_*.json`): **21.7 dB** trained (`train_base`),
+**15.4 dB** cleaned-cloud baseline (`train_base_clean`), **17.3 dB** after `decompose`
+(within the 1.5 dB drop budget of the cleaned baseline). `pxl_131945`: 25.2 / 15.9 / 18.8 dB.
+`decompose` is gated against the cleaned baseline, not the 21.7 dB trained figure.
 
 ---
 

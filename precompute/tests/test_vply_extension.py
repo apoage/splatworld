@@ -84,3 +84,23 @@ def test_no_relightply_references_under_godot_relight():
                     if ".relightply" in line:
                         offenders.append(f"{os.path.relpath(fp, repo)}:{i}")
     assert not offenders, "remaining .relightply references:\n" + "\n".join(offenders)
+
+
+def test_no_relightply_references_in_docs_and_precompute_tools():
+    """Same completeness gate for the docs + precompute side (T19a / A1-03): README, the
+    pipeline walkthrough and every precompute tool/stage must say `.vply`, never the dead
+    `.relightply` extension (stale help text sends users to a path nothing produces)."""
+    import glob
+
+    repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    files = [os.path.join(repo, "README.md"), os.path.join(repo, "docs", "pipeline.md")]
+    files += sorted(glob.glob(os.path.join(repo, "precompute", "tools", "*.py")))
+    files += sorted(glob.glob(os.path.join(repo, "precompute", "stages", "*.py")))
+    assert len(files) > 4, "scan set unexpectedly small"
+    offenders = []
+    for fp in files:
+        assert os.path.isfile(fp), fp
+        for i, line in enumerate(open(fp, encoding="utf-8", errors="replace"), 1):
+            if ".relightply" in line:
+                offenders.append(f"{os.path.relpath(fp, repo)}:{i}")
+    assert not offenders, "remaining .relightply references:\n" + "\n".join(offenders)

@@ -50,10 +50,12 @@ the visible magenta speckle is that residual, not a render bug.
 | | Milestone | State |
 |---|---|---|
 | **M0** | GDGS render path + bidirectional splat/mesh depth occlusion | ✅ |
-| **M1** | precompute pipeline end to end (frames → COLMAP SfM → gsplat `train_base` → extended relightable `export`) | ✅ — 204/204 frames registered, 2.39 M gaussians, 21.7 dB held-out PSNR |
+| **M1** | precompute pipeline end to end (frames → COLMAP SfM → gsplat `train_base` → extended relightable `export`) | ✅ — 204/204 frames registered (`docs/decisions.md`, M1 ingest), 2.39 M gaussians, 21.7 dB held-out PSNR |
 | **M2** | `decompose` — inverse rendering for per-Gaussian albedo / normal / roughness + recovered environment light | ✅ |
 | **M3** | transmission — backlit grass/leaf glow + runtime toggle | ◑ code complete; milestone acceptance in progress |
-| **M4** | carpet + in-engine authoring tools (instanced foliage blocks) | 🔜 designed, starting |
+| **M4** | carpet + in-engine authoring tools (instanced foliage blocks) | ◑ carpet loader + instancing (1.45 M splats @ 277 fps, 1080p, 3090 — `docs/2026-07-18-perf-3b-findings.md`), Splat Studio authoring, Blender carpet-export and contract hardening shipped; 5–15 variants / full scene demo pending |
+
+*Disclosure:* the shipped hero assets were decomposed from a hand-cleaned `train_base_clean.ply` with `--max-sign-opposition 0.35`; held-out PSNR on `pxl_144634` is 21.7 dB trained, 15.4 dB cleaned baseline, 17.3 dB after `decompose` (details: `docs/pipeline.md`). `run.py --stages all` does **not** reproduce them (it decomposes `train_base.ply` with the default 5% sign-opposition gate); the manual recipe is in `docs/pipeline.md`.
 
 Runtime features, all live behind toggles today: direct relight · env-SH ambient · camera
 point-light / flashlight · thin-foliage transmission. **Known open area:** foliage
@@ -83,11 +85,11 @@ python precompute/run.py --asset <name> --stages train_base,decompose,export --g
 python -m pytest precompute/tests -q
 
 # Godot: interactive relight testing environment (real GPU)
-RELIGHT_ASSET=res://gs_assets/<name>.relightply DISPLAY=:0 \
+RELIGHT_ASSET=res://gs_assets/<name>.vply DISPLAY=:0 \
   ~/godot/godot --path godot res://scenes/viewer.tscn
 
 # Godot data-gate smoke test (headless, no GPU)
-godot --path godot --headless --script res://relight/tools/smoke_test.gd
+~/godot/godot --path godot --headless --script res://relight/tools/smoke_test.gd
 ```
 
 ## Docs

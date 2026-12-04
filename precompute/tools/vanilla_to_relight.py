@@ -20,7 +20,7 @@ derivation reuses stages.export.shortest_axis_normals verbatim (no drift).
 Example (the cactus is already Y-up -> no coordinate flip):
     python -m precompute.tools.vanilla_to_relight \
         --in godot/gs_assets/cactus_142k.ply \
-        --out godot/gs_assets/cactus_142k.relightply \
+        --out godot/gs_assets/cactus_142k.vply \
         --label 3 --coord none --normal-orient outward
 """
 from __future__ import annotations
@@ -60,7 +60,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--in", dest="inp", required=True, help="vanilla 3DGS .ply")
-    ap.add_argument("--out", required=True, help="output .relightply (extended schema)")
+    ap.add_argument("--out", required=True, help="output .vply (extended schema)")
     ap.add_argument("--label", type=int, default=3,
                     help="default label id (3=bark/opaque; see core/schema.LABELS)")
     ap.add_argument("--rough", type=float, default=0.6)
