@@ -8,8 +8,9 @@ All notable changes. Versions are bumped by the dark-factory release ritual
 ## [0.33.0] — 2026-12-04
 Orchestrated hardening run: every merged slice since 0.32.1 (T5–T38). Test-gate and fail-closed
 work only; no GDGS plugin diffs, no schema change, no new runtime features. Strict gate (all
-REQUIRE_* flags set): pytest 414 passed, 0 skipped; 5 Godot gates exit 0 with 0 `SCRIPT ERROR`. (0.32.1's "277 passed / 21 skipped" line above was true at that
-time and is left as history; the 21 skips were the silently-skipped Blender tests, fixed by T5.)
+REQUIRE_* flags set): pytest 427 passed, 0 skipped; 6 Godot gates exit 0 with 0
+`SCRIPT ERROR`. (0.32.1's "277 passed / 21 skipped" line above was true at that time and is left
+as history; the 21 skips were the silently-skipped Blender tests, fixed by T5.)
 
 - **T5 `6bfd9f9`:** Blender resolved via `SPLAT_BLENDER` → `PATH` → `/snap/bin/blender`; `REQUIRE_BLENDER=1` turns the silent skip into a failure.
 - **T22 `9447349`:** `REQUIRE_CUDA=1` / `REQUIRE_GODOT=1` (+ `GODOT_BIN` resolver) likewise turn silent skips into failures.
@@ -23,11 +24,18 @@ time and is left as history; the 21 skips were the silently-skipped Blender test
 - **T16 `28f12c6`:** `refresh_baseline` gates before publishing, `--min-psnr` floor, finite-floor and `n_gaussians` type guards.
 - **T21 `22d7c00`:** ingest finalize-gate tests (zero registered, dense mismatch, non-finite reproj, reproj ≥ 2.0 px, low_registration warn-only).
 - **T19b `183066e`, T30 `d31f097`, docs lane T29/T31 `21d43bb`:** CLAUDE.md files, README and `docs/pipeline.md` corrected to shipped behaviour (Godot 4.7, `.vply`, stage list from `STAGE_ORDER`, refusal contract); docs-truth tests.
+- **T37 `a8cc2b6`:** the Godot PLY loader refuses wrong-typed float columns, a missing or non-`uchar` `label`, and partial `emission_*` columns; new `ply_loader_gate.gd`.
+- **T36 `751dd33`:** `godot/relight/tools/run_gates.sh`, a one-command Godot gate runner. It exits nonzero on
+  any gate exit != 0, a `SCRIPT ERROR` line, a formatting engine error, a missing success marker
+  (`_RESULT PASS` / `] OK:`) or a timeout. Six default gates, including `ply_loader_gate`; knobs
+  `GODOT_BIN`, `GATES`, `GATE_TIMEOUT`.
 - **T34 `4d983ba` + T38 `50e8df2`:** `docs/gate-matrix.md` + `test_gate_matrix.py` — every `STAGE_ORDER` stage has a gate pinned by a named refusing test (AST-checked, test must call the stage); closure pins decompose frozen-albedo, label `min_classes`/`max_class_frac` alone, ingest main→finalize wiring.
 
 **Behaviour changes users will notice**
-- `run.py` rejects out-of-order or duplicate `--stages`, and `--steps` / `--fps` ≤ 0; fails on an empty `--all-assets`; clean errors for a missing raw dir / empty `--gpus` (T15, T18).
-- `run.py` refuses a lone `export` over a decompose-built asset (marker `asset_env_sh.json`, or `decompose_mode: true` + `asset.vply`, or corrupt metrics with `asset.vply` present — fail closed); `--all-assets` lists every offender and runs nothing. `--neutral` overrides and deletes the marker (T18, T27).
+- `run.py` rejects out-of-order or duplicate `--stages`, and `--steps` / `--fps` ≤ 0; fails on an empty `--all-assets`; clean errors for a missing raw dir / empty `--gpus` (`--stages` order/duplicate and empty `--all-assets`: T15 `5b1ef01`; `--steps`/`--fps` ≤ 0
+  rejection: T18 `471c196`).
+- `run.py` refuses a lone `export` over a decompose-built asset (marker `asset_env_sh.json`, or `decompose_mode: true` + `asset.vply`, or corrupt metrics with `asset.vply` present — fail closed); `--all-assets` lists every offender and runs nothing. `--neutral` lifts the refusal; the neutral `export` stage then removes the stale
+  `asset_env_sh.json` (T18, T27).
 - `train_base` and `refresh_baseline` gate before publishing; a refused run exits 3 with `*_refused.json` and leaves the previous ply + metrics byte-identical (T16, T17).
 - `export` and `transmission` refuse inputs that previously passed silently (T6, T7).
 

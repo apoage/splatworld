@@ -641,3 +641,15 @@ Slices T5–T38 (shas in `CHANGELOG.md` [0.33.0]). Decisions and lessons, record
 - **Not done / carried:** train_base writes ply then metrics non-atomically as a pair and nothing
   invalidates a stale `decompose.vply` after a retrain (D1 review P3s); no tags are cut by workers —
   the orchestrator tags after merge.
+
+## 2026-12-04 — T39 corrections to the T35 release entry (append-only; old lines above stay as written)
+- **Publish order (train_base / refresh_baseline).** The T35 entry says outputs are "written to `.tmp`, gated,
+  and only then `os.replace`d". The code order is: GATE first, then write `.tmp`, then `os.replace`
+  (`train_base.py:144-163`, `refresh_baseline.py:188-216`; `test_refused_never_calls_write_ply` pins that a
+  refused run never writes). Effect unchanged: a refused run leaves the previous artifact byte-identical.
+- **`--neutral`.** The T35 entry says `--neutral` "deletes the marker". Correct: `run.py --neutral` only lifts
+  the lone-`export` refusal; the neutral `export` stage then removes the stale `asset_env_sh.json`
+  (`export.py` ~545). Attribution: out-of-order/duplicate `--stages` and empty `--all-assets` are T15 `5b1ef01`;
+  the `--steps/--fps <= 0` rejection is T18 `471c196` (not T15).
+- **Added to 0.33.0:** T37 `a8cc2b6` (`ply_loader_gate.gd`) and T36 `751dd33` (`godot/relight/tools/run_gates.sh`,
+  six default gates incl. `ply_loader_gate`). CLAUDE.md Commands now lists both.

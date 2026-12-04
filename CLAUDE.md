@@ -205,9 +205,18 @@ python precompute/run.py --all-assets --stages all --gpus 0,1,2,3 # SEQUENTIAL G
 ~/godot/godot --path godot --headless --script res://relight/tools/carpet_smoke.gd
 ~/godot/godot --path godot --headless --script res://relight/tools/splat_studio_smoke.gd
 ~/godot/godot --path godot --headless --script res://relight/tools/string_guard_gate.gd
+~/godot/godot --path godot --headless --script res://relight/tools/ply_loader_gate.gd         # PLY loader refusal gate
+godot/relight/tools/run_gates.sh                                                           # all 6 gates above, one command (see below)
 conda run -n splat-relight python -m pytest precompute/tests -q
 ```
 Godot smokes: pass = exit 0 and no output line starting `SCRIPT ERROR`.
+`run_gates.sh` (any cwd) runs the six gates and FAILS (exit 1; 2 if `godot/.godot` or the binary is missing) on any gate
+exit != 0, a `SCRIPT ERROR` line, a case-insensitive `formatting` engine error, a missing success marker
+(`_RESULT PASS` / `] OK:`) or a timeout. Knobs: `GODOT_BIN` (default `~/godot/godot`), `GATES="a b"` (subset of
+gate names, default all six), `GATE_TIMEOUT` (seconds per gate, default 600), `GODOT_PROJECT_DIR`. Prints
+`RUN_GATES_RESULT PASS|FAIL`.
+Strict release gate (silent skips become failures; must show 0 skipped): set `REQUIRE_BLENDER=1 REQUIRE_GODOT=1
+REQUIRE_CUDA=1` (`GODOT_BIN` resolves Godot) and run `pytest precompute/tests -q -rs`.
 Stage order is fixed (`ingest,train_base,decompose,label,export,transmission`; out-of-order or
 duplicate `--stages` is rejected). `--stages export` alone is the M1 *neutral* path: on a
 decompose-built asset it would replace the relightable `asset.vply` with the neutral placeholder.
