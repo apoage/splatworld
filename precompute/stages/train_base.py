@@ -15,7 +15,7 @@ Usage:
 """
 from __future__ import annotations
 
-import argparse, json, math, os, time
+import argparse, json, math, os, sys, time
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -149,16 +149,25 @@ def finalize_train_base(*, out, metrics, write_ply, n_final, psnr, n_test, n_img
             json.dump(metrics, f, indent=2)
         if isinstance(e.code, str):
             print(e.code, flush=True)
+            print(e.code, file=sys.stderr, flush=True)   # mirror, like decompose.py
         print(f"[train_base] REFUSED: metrics -> {rpath} (prior train_base.ply + "
               "metrics_train_base.json left untouched)", flush=True)
         raise SystemExit(GATE_REFUSED_EXIT)
     tmp_ply = out + ".tmp"
     tmp_m = mpath + ".tmp"
-    write_ply(tmp_ply)
-    with open(tmp_m, "w") as f:
-        json.dump(metrics, f, indent=2)
-    os.replace(tmp_ply, out)
-    os.replace(tmp_m, mpath)
+    try:
+        write_ply(tmp_ply)
+        with open(tmp_m, "w") as f:
+            json.dump(metrics, f, indent=2)
+        os.replace(tmp_ply, out)
+        os.replace(tmp_m, mpath)
+    finally:
+        # on any failure (or after success, where the tmps were already replaced) leave no litter
+        for t in (tmp_ply, tmp_m):
+            try:
+                os.unlink(t)
+            except FileNotFoundError:
+                pass
     if os.path.exists(rpath):
         os.remove(rpath)
     print(f"[train_base] metrics -> {mpath}")
