@@ -61,7 +61,13 @@ static func load_coeffs(asset_path: String) -> PackedFloat32Array:
 	# Refuse anything not already flipped into the Godot frame: consuming a
 	# colmap_pre_flip sidecar here would silently re-introduce the flip (the #1
 	# correctness trap). Missing/other frame -> flat fallback.
-	var frame := String(parsed.get("frame", ""))
+	# `frame` is file-controlled: type-guard BEFORE use, never the String() ctor
+	# (String(5)/String([]) RAISE a SCRIPT ERROR) and never coerce a non-string.
+	var frame_v: Variant = parsed.get("frame", "")
+	if typeof(frame_v) != TYPE_STRING:
+		push_warning("[relight] env-SH sidecar %s: 'frame' is not a string (type %d) -> flat ambient fallback" % [path, typeof(frame_v)])
+		return PackedFloat32Array()
+	var frame: String = frame_v
 	if frame != EXPECTED_FRAME:
 		push_warning("[relight] env-SH sidecar %s: frame='%s' (want '%s') -> flat ambient fallback (refusing to re-flip)" % [path, frame, EXPECTED_FRAME])
 		return PackedFloat32Array()

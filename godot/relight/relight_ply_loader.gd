@@ -58,7 +58,8 @@ static func load(path: String) -> RelightGaussianResource:
 	if not ply.get("ok", false):
 		push_error("[relight] %s: %s" % [path, ply.get("message", "PLY read failed")])
 		return null
-	if String(ply.get("format", "")) != "binary_little_endian":
+	var fmt: Variant = ply.get("format", "")
+	if typeof(fmt) != TYPE_STRING or fmt != "binary_little_endian":
 		push_error("[relight] %s: only binary_little_endian PLY supported" % path)
 		return null
 
