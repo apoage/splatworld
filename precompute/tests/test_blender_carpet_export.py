@@ -33,6 +33,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+import require_flags
 from precompute.core import ply_io, schema
 from precompute.tools import carpet_export_core as core
 
@@ -59,7 +60,7 @@ def blender_required(env=None):
 
 
 BLENDER = resolve_blender()
-GODOT = Path.home() / "godot" / "godot"
+GODOT = require_flags.resolve_godot()  # GODOT_BIN -> ~/godot/godot
 GODOT_PROJECT = REPO / "godot"
 GS_ASSETS = GODOT_PROJECT / "gs_assets"
 
@@ -69,7 +70,8 @@ needs_blender = pytest.mark.skipif(
     not BLENDER.exists() and not blender_required(),
     reason=f"Blender not installed at {BLENDER} (set REQUIRE_BLENDER=1 to fail instead)")
 needs_godot = pytest.mark.skipif(
-    not GODOT.exists(), reason=f"Godot not installed at {GODOT}")
+    require_flags.skip_godot_unless_required(GODOT),
+    reason=f"Godot not installed at {GODOT} (set REQUIRE_GODOT=1 to fail instead)")
 
 # The scatter arguments every test below shares, so the expected values can be recomputed
 # from the pure core with no reference to the emitted file.

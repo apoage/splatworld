@@ -34,6 +34,7 @@ import torch.nn.functional as F
 
 gsplat = pytest.importorskip("gsplat", reason="gsplat not installed")
 from gsplat import rasterization  # noqa: E402
+import require_flags  # noqa: E402
 
 # Feature G-buffer layout the phase-C port reproduces (see module docstring).
 N_ALBEDO, N_NORMAL, N_ROUGH, N_METAL = 3, 3, 1, 1
@@ -41,7 +42,8 @@ N_FEAT = N_ALBEDO + N_NORMAL + N_ROUGH + N_METAL  # == 8
 N_GBUFFER = N_FEAT + 1  # + expected-depth channel from RGB+ED == 9
 
 pytestmark = pytest.mark.skipif(
-    not torch.cuda.is_available(), reason="gsplat rasterization requires a CUDA device"
+    require_flags.skip_cuda_unless_required(torch.cuda.is_available()),
+    reason="gsplat rasterization requires a CUDA device (set REQUIRE_CUDA=1 to fail instead)",
 )
 
 

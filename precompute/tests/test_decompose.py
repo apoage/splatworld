@@ -34,6 +34,7 @@ import torch.nn.functional as F
 
 from precompute.stages import decompose as D
 from precompute.core import ply_io, sh_env
+import require_flags
 
 
 # ----------------------------------------------------------------------------
@@ -610,8 +611,8 @@ def _cameras(device, H, W):
     return K, cams
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(),
-                    reason="gsplat rasterization requires a CUDA device")
+@pytest.mark.skipif(require_flags.skip_cuda_unless_required(torch.cuda.is_available()),
+                    reason="gsplat rasterization requires a CUDA device (set REQUIRE_CUDA=1 to fail instead)")
 def test_golden_albedo_recovery():
     pytest.importorskip("gsplat", reason="gsplat not installed")
     device = "cuda"
