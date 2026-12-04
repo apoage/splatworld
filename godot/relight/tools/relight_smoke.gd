@@ -105,7 +105,7 @@ func _initialize() -> void:
 			pos_err = maxf(pos_err, (Vector3(px, py, pz) - xyz).length())
 		print("[relight-smoke] material pos-slot vs xyz max_err=%.9f" % pos_err)
 		if pos_err > 1e-5:
-			problems.append("material pos slot != centered xyz (err %.3e)" % pos_err)
+			problems.append("material pos slot != centered xyz (err %.9f)" % pos_err)
 
 	# Ranges + finiteness over every splat (single pass).
 	var albedo_min := INF
@@ -186,7 +186,7 @@ func _initialize() -> void:
 		if res.relight_schema_version == 1 and emission_max != 0.0:
 			problems.append("v1 asset emission not defaulted to 0 (max %.4f)" % emission_max)
 		if normal_err_max > 1e-3:
-			problems.append("normals not unit (err %.3e)" % normal_err_max)
+			problems.append("normals not unit (err %.9f)" % normal_err_max)
 		if label_max > 4:
 			problems.append("label > 4")
 		if bad > 0:
