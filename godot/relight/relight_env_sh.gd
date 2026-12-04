@@ -85,7 +85,13 @@ static func load_coeffs(asset_path: String) -> PackedFloat32Array:
 			push_warning("[relight] env-SH sidecar %s: row %d is not an RGB triple -> flat ambient fallback" % [path, i])
 			return PackedFloat32Array()
 		for j in 3:
-			var v := float((row as Array)[j])
+			# file-controlled cell: JSON numbers only. float() RAISES on []/{}/null and
+			# silently coerces "abc"->0.0 / true->1.0, so type-guard first (bool/string rejected).
+			var cell: Variant = (row as Array)[j]
+			if typeof(cell) != TYPE_FLOAT and typeof(cell) != TYPE_INT:
+				push_warning("[relight] env-SH sidecar %s: coeff at [%d][%d] is not a number (type %d) -> flat ambient fallback" % [path, i, j, typeof(cell)])
+				return PackedFloat32Array()
+			var v: float = float(cell)
 			if not is_finite(v):
 				push_warning("[relight] env-SH sidecar %s: non-finite coeff at [%d][%d] -> flat ambient fallback" % [path, i, j])
 				return PackedFloat32Array()
