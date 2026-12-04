@@ -111,3 +111,38 @@ def test_validate_ranges_rejects_unknown_key():
     with pytest.raises(ValueError, match="Rough"):
         schema.validate_ranges({"albedo_r": np.zeros(2), "Rough": np.array([9.0])})
     assert schema.validate_ranges({"rough": np.array([0.5])}) == []
+
+
+def _zero_rot_row_raw(path, row):
+    """Rewrite a standard-3DGS PLY's raw bytes with rot_0..3 == 0 on one row, bypassing
+    write_standard_3dgs_ply (which normalizes quats, so it can never emit a zero one)."""
+    raw = path.read_bytes()
+    hdr_end = raw.index(b"end_header\n") + len(b"end_header\n")
+    names = [ln.split()[-1] for ln in raw[:hdr_end].decode().splitlines()
+             if ln.startswith("property")]
+    arr = np.frombuffer(raw[hdr_end:], dtype=np.dtype([(n, "<f4") for n in names])).copy()
+    for k in range(4):
+        arr[f"rot_{k}"][row] = 0.0
+    path.write_bytes(raw[:hdr_end] + arr.tobytes())
+
+
+def test_zero_norm_quat_raw_ply_refused(tmp_path, monkeypatch):
+    p = _std_ply(tmp_path)
+    _zero_rot_row_raw(p, 4)
+    assert float(np.linalg.norm(ply_io.read_standard_3dgs_ply(str(p))["rot"][4])) == 0.0
+    m = _run(tmp_path, monkeypatch, [], p)
+    assert "zero-norm" in m["refused_reason"]
+
+
+def test_success_removes_stale_refused_file(tmp_path, monkeypatch):
+    bad = _std_ply(tmp_path, xyz=np.full((N, 3), np.inf, np.float32))
+    _run(tmp_path, monkeypatch, [], bad)          # leaves metrics_export_refused.json
+    ref = tmp_path / "metrics_export_refused.json"
+    assert ref.exists()
+    out = tmp_path / "asset.ply"
+    good = _std_ply(tmp_path)                      # overwrite same input path with a valid one
+    monkeypatch.setattr(sys, "argv", ["export", "--in", str(good), "--out", str(out),
+                                      "--label", "4"])
+    export_mod.main()
+    assert (tmp_path / "metrics_export.json").exists()
+    assert not ref.exists()

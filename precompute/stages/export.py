@@ -546,6 +546,11 @@ def main():
         print(f"[export] removed stale env sidecar {os.path.basename(canonical_sidecar)} "
               "(this export writes none)", flush=True)
 
+    # a prior REFUSED run's metrics_export_refused.json no longer describes reality once we
+    # ship fresh artifacts (mirrors decompose.py); drop it so refuse-then-succeed is clean.
+    _stale = os.path.join(os.path.dirname(os.path.abspath(args.out)), "metrics_export_refused.json")
+    if os.path.exists(_stale):
+        os.remove(_stale)
     mpath = os.path.join(os.path.dirname(os.path.abspath(args.out)), "metrics_export.json")
     with open(mpath, "w") as f:
         json.dump(metrics, f, indent=2)
