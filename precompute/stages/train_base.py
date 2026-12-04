@@ -94,6 +94,64 @@ def knn_mean_dist(xyz, k=3):
     return d[:, 1:].mean(axis=1)
 
 
+def check_gates(*, n_final, psnr, n_test, n_imgs, min_psnr, max_gaussians, test_every):
+    """Fail-closed metric gates (CLAUDE.md invariant). raise SystemExit, NOT assert, so they
+    survive `python -O` (matches the ingest stage's sys.exit convention)."""
+    if n_final <= 0:
+        raise SystemExit("[train_base] FATAL: produced 0 gaussians")
+    if max_gaussians is not None and n_final > max_gaussians:
+        raise SystemExit(
+            f"[train_base] FATAL: final count {n_final} exceeds the hard cap "
+            f"--max-gaussians {max_gaussians} (densification cap leaked)")
+    if n_test == 0:
+        raise SystemExit(
+            "[train_base] FATAL: no held-out test views — cannot validate re-render "
+            f"PSNR (got {n_imgs} images with --test-every {test_every}; "
+            "lower --test-every or add images)")
+    if not math.isfinite(psnr):
+        raise SystemExit("[train_base] FATAL: held-out PSNR is not finite (NaN/Inf)")
+    if psnr < min_psnr:
+        raise SystemExit(
+            f"[train_base] FATAL: held-out PSNR {psnr:.2f} dB < --min-psnr "
+            f"{min_psnr} dB (training did not converge / bad inputs)")
+
+
+GATE_REFUSED_EXIT = 3
+
+
+def finalize_train_base(*, out, metrics, write_ply, n_final, psnr, n_test, n_imgs,
+                        min_psnr, max_gaussians, test_every):
+    """Gate FIRST, then publish. A refused run writes only metrics_train_base_refused.json and
+    leaves the prior train_base.ply + metrics_train_base.json byte-identical (decompose trusts
+    that pair). On success the ply and metrics are written to temp files and atomically
+    os.replace()d; a stale refused file is removed. Mirrors decompose's
+    persist_metrics_and_finalize. Refusal exits GATE_REFUSED_EXIT (nonzero)."""
+    out_dir = os.path.dirname(os.path.abspath(out))
+    mpath = os.path.join(out_dir, "metrics_train_base.json")
+    rpath = os.path.join(out_dir, "metrics_train_base_refused.json")
+    try:
+        check_gates(n_final=n_final, psnr=psnr, n_test=n_test, n_imgs=n_imgs,
+                    min_psnr=min_psnr, max_gaussians=max_gaussians, test_every=test_every)
+    except SystemExit as e:
+        with open(rpath, "w") as f:
+            json.dump(metrics, f, indent=2)
+        if isinstance(e.code, str):
+            print(e.code, flush=True)
+        print(f"[train_base] REFUSED: metrics -> {rpath} (prior train_base.ply + "
+              "metrics_train_base.json left untouched)", flush=True)
+        raise SystemExit(GATE_REFUSED_EXIT)
+    tmp_ply = out + ".tmp"
+    tmp_m = mpath + ".tmp"
+    write_ply(tmp_ply)
+    with open(tmp_m, "w") as f:
+        json.dump(metrics, f, indent=2)
+    os.replace(tmp_ply, out)
+    os.replace(tmp_m, mpath)
+    if os.path.exists(rpath):
+        os.remove(rpath)
+    print(f"[train_base] metrics -> {mpath}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--sparse", required=True, help="COLMAP TXT sparse dir (undistorted PINHOLE)")
@@ -248,17 +306,6 @@ def main():
             psnrs.append(-10.0 * math.log10(max(mse, 1e-10)))
     psnr = float(np.mean(psnrs)) if psnrs else float("nan")
 
-    # ---- export standard 3DGS ply ----
-    with torch.no_grad():
-        ply_io.write_standard_3dgs_ply(
-            args.out,
-            xyz=params["means"].detach().cpu().numpy(),
-            sh0=params["sh0"].detach().cpu().numpy(),
-            shN=params["shN"].detach().cpu().numpy(),
-            opacity=params["opacities"].detach().cpu().numpy(),
-            scales=params["scales"].detach().cpu().numpy(),
-            quats=params["quats"].detach().cpu().numpy(),
-        )
     n_final = int(params["means"].shape[0])
     psnr_finite = math.isfinite(psnr)
     metrics = {
@@ -274,31 +321,23 @@ def main():
         "scene_scale": round(scene_scale, 4),
         "wall_time_s": round(time.time() - t0, 1), "image_wh": [W, H],
     }
-    mpath = os.path.join(os.path.dirname(os.path.abspath(args.out)), "metrics_train_base.json")
-    with open(mpath, "w") as f:
-        json.dump(metrics, f, indent=2)
-    print(f"[train_base] metrics -> {mpath}")
 
-    # ---- fail-closed metric gates: a metric that FAILS if the stage broke ----
-    # (CLAUDE.md invariant). raise SystemExit, NOT assert, so they survive `python -O`
-    # (matches the ingest stage's sys.exit convention).
-    if n_final <= 0:
-        raise SystemExit("[train_base] FATAL: produced 0 gaussians")
-    if args.max_gaussians is not None and n_final > args.max_gaussians:
-        raise SystemExit(
-            f"[train_base] FATAL: final count {n_final} exceeds the hard cap "
-            f"--max-gaussians {args.max_gaussians} (densification cap leaked)")
-    if len(test_idx) == 0:
-        raise SystemExit(
-            "[train_base] FATAL: no held-out test views — cannot validate re-render "
-            f"PSNR (got {n_imgs} images with --test-every {args.test_every}; "
-            "lower --test-every or add images)")
-    if not psnr_finite:
-        raise SystemExit("[train_base] FATAL: held-out PSNR is not finite (NaN/Inf)")
-    if psnr < args.min_psnr:
-        raise SystemExit(
-            f"[train_base] FATAL: held-out PSNR {psnr:.2f} dB < --min-psnr "
-            f"{args.min_psnr} dB (training did not converge / bad inputs)")
+    def _write_ply(path):
+        with torch.no_grad():
+            ply_io.write_standard_3dgs_ply(
+                path,
+                xyz=params["means"].detach().cpu().numpy(),
+                sh0=params["sh0"].detach().cpu().numpy(),
+                shN=params["shN"].detach().cpu().numpy(),
+                opacity=params["opacities"].detach().cpu().numpy(),
+                scales=params["scales"].detach().cpu().numpy(),
+                quats=params["quats"].detach().cpu().numpy(),
+            )
+
+    finalize_train_base(
+        out=args.out, metrics=metrics, write_ply=_write_ply, n_final=n_final,
+        psnr=psnr, n_test=len(test_idx), n_imgs=n_imgs, min_psnr=args.min_psnr,
+        max_gaussians=args.max_gaussians, test_every=args.test_every)
     print(f"[train_base] DONE  N={n_final}  PSNR(heldout)={psnr:.2f} dB  -> {args.out}")
 
 
