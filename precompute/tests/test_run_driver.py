@@ -119,7 +119,8 @@ def _built(tmp_path, decompose_mode, with_asset=True):
     d.mkdir(parents=True)
     if with_asset:
         (d / "asset.vply").write_bytes(b"x")
-        (d / "asset_env_sh.json").write_text("{}")
+        if decompose_mode:  # export writes the sidecar ONLY in decompose mode
+            (d / "asset_env_sh.json").write_text("{}")
         (d / "metrics_export.json").write_text(json.dumps({"decompose_mode": decompose_mode}))
     return tmp_path / "built"
 
@@ -174,8 +175,80 @@ def test_decompose_in_run_not_refused(driver, tmp_path):
     assert code == 0 and "--from-decompose" in calls[-1]
 
 
-def test_unreadable_metrics_not_refused(driver, tmp_path):
-    root = _built(tmp_path, True)
+def test_unreadable_metrics_with_asset_fails_closed(driver, tmp_path):
+    # T27: corrupt metrics + existing asset.vply -> cannot prove it is neutral -> refuse.
+    root = _built(tmp_path, False)
+    (root / "a1" / "metrics_export.json").write_text("{not json")
+    code, calls = driver("--asset", "a1", "--stages", "export", "--out-root", str(root))
+    assert isinstance(code, str) and "unreadable" in code and "--neutral" in code
+    assert calls == []
+
+
+def test_unreadable_metrics_without_asset_not_refused(driver, tmp_path):
+    root = _built(tmp_path, False)
+    (root / "a1" / "asset.vply").unlink()
     (root / "a1" / "metrics_export.json").write_text("{not json")
     code, calls = driver("--asset", "a1", "--stages", "export", "--out-root", str(root))
     assert code == 0 and len(calls) == 1
+
+
+def test_env_sh_marker_alone_refuses(driver, tmp_path):
+    root = _built(tmp_path, True)
+    (root / "a1" / "metrics_export.json").unlink()
+    code, calls = driver("--asset", "a1", "--stages", "export", "--out-root", str(root))
+    assert isinstance(code, str) and "asset_env_sh.json" in code and "--neutral" in code
+    assert calls == []
+
+
+def test_metrics_decompose_without_asset_or_marker_not_refused(driver, tmp_path):
+    root = _built(tmp_path, True)
+    (root / "a1" / "asset.vply").unlink()
+    (root / "a1" / "asset_env_sh.json").unlink()
+    code, calls = driver("--asset", "a1", "--stages", "export", "--out-root", str(root))
+    assert code == 0 and len(calls) == 1
+
+
+def test_no_asset_message_does_not_claim_built_asset(driver, tmp_path):
+    root = _built(tmp_path, True)
+    (root / "a1" / "asset.vply").unlink()  # sidecar still present -> refuse
+    code, calls = driver("--asset", "a1", "--stages", "export", "--out-root", str(root))
+    assert isinstance(code, str) and "asset.vply is absent" in code
+    assert "built asset is decompose-built" not in code
+
+
+def test_all_assets_neutral_proceeds_on_decompose_asset(driver, tmp_path):
+    (driver.raw / "a1" / "colmap/dense/sparse_txt").mkdir(parents=True)
+    root = _built(tmp_path, True)
+    code, calls = driver("--all-assets", "--stages", "export", "--neutral",
+                         "--out-root", str(root))
+    assert code == 0 and len(calls) == 1 and "--from-decompose" not in calls[0]
+
+
+def test_all_assets_refusal_lists_every_offender(driver, tmp_path):
+    import json
+    for n in ("a1", "a2"):
+        (driver.raw / n / "colmap/dense/sparse_txt").mkdir(parents=True)
+    root = _built(tmp_path, True)
+    d2 = root / "a2"
+    d2.mkdir()
+    (d2 / "asset.vply").write_bytes(b"x")
+    (d2 / "metrics_export.json").write_text(json.dumps({"decompose_mode": True}))
+    code, calls = driver("--all-assets", "--stages", "export", "--out-root", str(root))
+    assert isinstance(code, str) and "[a1]" in code and "[a2]" in code and calls == []
+
+
+def test_neutral_without_export_warns(driver, capsys):
+    code, calls = driver("--asset", "a1", "--stages", "train_base", "--neutral")
+    assert code == 0 and len(calls) == 1
+    assert "--neutral has no effect" in capsys.readouterr().err
+
+
+def test_neutral_with_export_no_warning(driver, capsys):
+    code, calls = driver("--asset", "a1", "--stages", "export", "--neutral")
+    assert "no effect" not in capsys.readouterr().err
+
+
+def test_docstring_examples_are_not_refused_forms():
+    doc = run.__doc__
+    assert "--stages train_base,export --gpu 0" not in doc
+    assert "--all-assets --stages export  " not in doc

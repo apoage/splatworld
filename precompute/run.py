@@ -24,8 +24,8 @@ check yet). True one-process-per-GPU parallel dispatch is a TODO; today the only
 parallelism win is that different assets land on different GPUs across a run.
 
 Examples:
-  python precompute/run.py --asset pxl_144634 --stages train_base,export --gpu 0
-  python precompute/run.py --all-assets --stages export            # sequential rotation
+  python precompute/run.py --asset pxl_144634 --stages train_base,decompose,export --gpu 0
+  python precompute/run.py --all-assets --stages export --neutral  # sequential rotation (--neutral: overwrite decompose-built)
 
 Note: gsplat JIT needs CUDA_HOME + TORCH_CUDA_ARCH_LIST (see docs/decisions.md);
 run.py sets sane defaults if unset.
@@ -63,24 +63,44 @@ def _with_decompose(stages):
 
 
 def _export_overwrite_refusal(name, stages, built_root):
-    """A1-01: message if running `stages` would make `export` overwrite a decompose-built
-    (relightable) asset with the M1 neutral placeholder, else None. Unreadable/absent
-    metrics_export.json -> None (nothing known to protect)."""
+    """A1-01/T27: message if running `stages` would make `export` overwrite a decompose-built
+    (relightable) asset with the M1 neutral placeholder, else None.
+
+    Refuse iff (a) asset_env_sh.json exists next to the asset (export writes it ONLY in
+    decompose mode and deletes it on every neutral export = exact marker), or (b)
+    metrics_export.json says decompose_mode: true AND asset.vply exists, or (c) metrics
+    is unreadable/corrupt/not a dict AND asset.vply exists (fail CLOSED: cannot prove the
+    asset is neutral). Fresh asset (no asset.vply, no sidecar) and the fresh-clone state
+    (tracked metrics, no asset.vply, no sidecar) are unaffected."""
     if "export" not in stages or _with_decompose(stages):
         return None
-    mpath = os.path.join(built_root, name, "metrics_export.json")
+    d = os.path.join(built_root, name)
+    mpath = os.path.join(d, "metrics_export.json")
+    has_asset = os.path.exists(os.path.join(d, "asset.vply"))
+    has_marker = os.path.exists(os.path.join(d, "asset_env_sh.json"))
+    reason = None
     try:
         with open(mpath) as f:
             m = json.load(f)
+        if not isinstance(m, dict):
+            raise ValueError("not a dict")
+        if m.get("decompose_mode") is True and has_asset:
+            reason = f"{mpath} says decompose_mode: true"
+    except FileNotFoundError:
+        pass
     except (OSError, ValueError):
+        if has_asset:
+            reason = f"{mpath} is unreadable/corrupt, so it cannot be shown to be neutral"
+    if has_marker and reason is None:
+        reason = "asset_env_sh.json exists (written only by decompose-mode export)"
+    if reason is None:
         return None
-    if not (isinstance(m, dict) and m.get("decompose_mode") is True):
-        return None
-    return (f"refusing: [{name}] built asset is decompose-built (relightable; {mpath} says "
-            f"decompose_mode: true) and `export` without decompose/label in this run would "
-            f"overwrite it with the M1 neutral placeholder and delete asset_env_sh.json. "
-            f"Remedy: include decompose or label in --stages (e.g. --stages label,export), "
-            f"or pass --neutral to deliberately overwrite.")
+    what = ("built asset is decompose-built (relightable)" if has_asset else
+            "built dir holds decompose-export leftovers (asset.vply is absent)")
+    return (f"refusing: [{name}] {what}; {reason}; `export` without decompose/label in this "
+            f"run would overwrite it with the M1 neutral placeholder and delete "
+            f"asset_env_sh.json. Remedy: include decompose or label in --stages (e.g. "
+            f"--stages label,export), or pass --neutral to deliberately overwrite.")
 
 
 def _cmd(stage, name, gpu, extra, built_root, with_decompose=False):
@@ -282,6 +302,10 @@ def main():
              "decompose": decompose_extra, "label": label_extra, "export": export_extra,
              "transmission": transmission_extra}
 
+    if args.neutral and "export" not in stages:
+        print("[run] warning: --neutral has no effect without `export` in --stages",
+              file=sys.stderr)
+
     if args.all_assets:
         if not os.path.isdir(RAW):
             sys.exit(f"--all-assets: raw directory not found: {RAW}")
@@ -297,10 +321,10 @@ def main():
             sys.exit(f"--all-assets found no assets under {RAW} "
                      f"(need <name>/colmap/dense/sparse_txt)")
         if not args.neutral:
-            for n in names:
-                msg = _export_overwrite_refusal(n, stages, built_root)
-                if msg:
-                    sys.exit(msg)
+            msgs = [m for m in (_export_overwrite_refusal(n, stages, built_root)
+                                for n in names) if m]
+            if msgs:
+                sys.exit("\n".join(msgs))
         print(f"[run] {len(names)} assets over gpus {gpus}: {names}")
         # simple sequential round-robin (one asset per gpu at a time)
         ok = True
