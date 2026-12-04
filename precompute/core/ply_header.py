@@ -14,7 +14,7 @@ thin re-export and `ply_io._parse_header is ply_header.parse_header` holds (asse
 **NOT the reason, though this docstring used to claim it:** that the Blender addon
 *cannot* import `ply_io`. It can. Blender 5.2 bundles numpy 2.3.4
 (`/snap/blender/<rev>/5.2/python/lib/python3.13/site-packages/numpy/`), and
-`from precompute.core import ply_io` succeeds under `/snap/bin/blender` — verified
+`from precompute.core import ply_io` succeeds under Blender (resolved via SPLAT_BLENDER/PATH) — verified
 directly, not assumed. So the split does not rest on an impossibility. What it buys beyond
 the single implementation is a Blender-lane import surface with NO third-party dependency
 and nothing to pay for at import time: answering "is this one of our PLYs" should not be

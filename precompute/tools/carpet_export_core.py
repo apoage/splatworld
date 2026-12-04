@@ -10,7 +10,7 @@ deliverable: an operator + a `--background --python` CLI, both thin wrappers ove
 This module is **stdlib only** — no numpy, no bpy. That is a deliberate property, but NOT
 for the reason once claimed here ("Blender's bundled interpreter has none of our conda
 deps"): Blender 5.2 bundles numpy 2.3.4 and `from precompute.core import ply_io` succeeds
-under `/snap/bin/blender` — verified, not assumed. The real payoff is that the Blender-lane
+under Blender (resolved via SPLAT_BLENDER/PATH) — verified, not assumed. The real payoff is that the Blender-lane
 import surface carries no third-party dependency and costs nothing at import time, so it
 does not depend on whichever numpy the host application happens to ship. The two
 `precompute.core` modules imported below (`ply_header`, `schema`) are themselves

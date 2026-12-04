@@ -25,6 +25,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -37,13 +38,36 @@ from precompute.tools import carpet_export_core as core
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "blender" / "splat_carpet_export.py"
-BLENDER = Path("/snap/bin/blender")
+SNAP_BLENDER = Path("/snap/bin/blender")
+
+
+def resolve_blender(env=None, which=shutil.which, fallback=SNAP_BLENDER):
+    """Blender lookup: SPLAT_BLENDER (explicit, NEVER falls through if set) -> PATH -> snap.
+
+    Returns a Path (may not exist: the caller decides skip vs fail)."""
+    env = os.environ if env is None else env
+    explicit = env.get("SPLAT_BLENDER")
+    if explicit:
+        return Path(explicit)
+    found = which("blender")
+    return Path(found) if found else fallback
+
+
+def blender_required(env=None):
+    """REQUIRE_BLENDER=1 turns 'Blender absent' from a silent skip into a FAILURE."""
+    return (os.environ if env is None else env).get("REQUIRE_BLENDER") == "1"
+
+
+BLENDER = resolve_blender()
 GODOT = Path.home() / "godot" / "godot"
 GODOT_PROJECT = REPO / "godot"
 GS_ASSETS = GODOT_PROJECT / "gs_assets"
 
+# Under REQUIRE_BLENDER=1 nothing skips: every Blender test runs and dies on the missing binary,
+# and test_blender_available_when_required names the cause.
 needs_blender = pytest.mark.skipif(
-    not BLENDER.exists(), reason=f"Blender not installed at {BLENDER}")
+    not BLENDER.exists() and not blender_required(),
+    reason=f"Blender not installed at {BLENDER} (set REQUIRE_BLENDER=1 to fail instead)")
 needs_godot = pytest.mark.skipif(
     not GODOT.exists(), reason=f"Godot not installed at {GODOT}")
 
@@ -86,6 +110,26 @@ def _write_header_only_vply(path, n_declared=1_000_000):
     lines.append("end_header\n")
     Path(path).write_bytes("\n".join(lines).encode("ascii"))
     return str(path)
+
+
+def test_blender_available_when_required():
+    if blender_required():
+        assert BLENDER.exists(), (
+            f"REQUIRE_BLENDER=1 but Blender not found at {BLENDER} "
+            "(SPLAT_BLENDER -> PATH -> /snap/bin/blender)")
+
+
+def test_resolve_blender_order():
+    fb = Path("/nonexistent/snap")
+    assert resolve_blender({"SPLAT_BLENDER": "/x/b"}, which=lambda n: "/p/blender", fallback=fb) == Path("/x/b")
+    assert resolve_blender({}, which=lambda n: "/p/blender", fallback=fb) == Path("/p/blender")
+    assert resolve_blender({}, which=lambda n: None, fallback=fb) == fb
+
+
+def test_require_blender_flag():
+    assert blender_required({"REQUIRE_BLENDER": "1"})
+    assert not blender_required({"REQUIRE_BLENDER": "0"})
+    assert not blender_required({})
 
 
 def _run_blender_raw(script_args):

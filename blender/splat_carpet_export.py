@@ -26,7 +26,7 @@ untag a proxy you do not want in the carpet.
 
   (b) headless parametric scatter (what the gate drives):
 
-      /snap/bin/blender --background --python blender/splat_carpet_export.py -- \
+      blender --background --python blender/splat_carpet_export.py -- \
           --variants a.vply,b.vply --region=-8,-8,8,8 --count 12 --seed 7 \
           --out carpet/meadow.instances.json \
           [--ground 0.0] [--proxy-size 1.0] [--yaw-range=0,6.2832] \
