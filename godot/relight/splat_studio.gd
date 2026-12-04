@@ -104,6 +104,13 @@ func _normalize_variants(vs: Array) -> Array:
 			push_warning("[splat-studio] variant dropped: 'id'/'path' must be strings (got %s / %s)" % [
 					type_string(typeof(v.get("id", ""))), type_string(typeof(v.get("path", "")))])
 			continue
+		# Non-numeric / non-finite weight or point_count (T12): float("abc")/int(true) would
+		# coerce or raise. Same convention as id/path above: drop the entry, never coerce.
+		if (v.has("weight") and not _is_finite_num(v["weight"])) \
+				or (v.has("point_count") and not _is_finite_num(v["point_count"])):
+			push_warning("[splat-studio] variant dropped: 'weight'/'point_count' must be finite numbers (got %s / %s)" % [
+					type_string(typeof(v.get("weight", 0))), type_string(typeof(v.get("point_count", 0)))])
+			continue
 		var vid := ScatterCore._sf(v, "id")
 		if not vid.is_empty() and seen.has(vid):
 			push_warning("[splat-studio] duplicate variant id '%s' ignored" % vid)
@@ -120,6 +127,14 @@ func _normalize_variants(vs: Array) -> Array:
 		v["weight"] = float(v.get("weight", 1.0))
 		out.append(v)
 	return out
+
+
+# True iff x is a TYPE_INT / TYPE_FLOAT (bool, String, Array, Dictionary, null all rejected) and finite.
+static func _is_finite_num(x) -> bool:
+	var t := typeof(x)
+	if t == TYPE_INT:
+		return true
+	return t == TYPE_FLOAT and is_finite(x)
 
 
 func select_tool(name: String) -> void:
@@ -235,7 +250,8 @@ func instances() -> Array:
 func point_counts() -> Dictionary:
 	var pc: Dictionary = {}
 	for v in _variants:
-		pc[ScatterCore._sf(v, "id")] = int(v.get("point_count", 0))
+		var pcv = v.get("point_count", 0)
+		pc[ScatterCore._sf(v, "id")] = int(pcv) if _is_finite_num(pcv) else 0
 	return pc
 
 

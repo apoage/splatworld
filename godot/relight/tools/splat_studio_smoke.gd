@@ -82,6 +82,7 @@ func _initialize() -> void:
 	_check_instances_only_fail_closed(problems)  # item 1: godot-frame instances-only too
 	_check_drifted_studio_doc_loads_and_warns(problems)  # round-3: drift LOADS+warns, not refused
 	_check_string_ctor_guard(problems)  # T1: non-string id/variant/tool/path fail CLOSED, no SCRIPT ERROR
+	_check_numeric_ctor_guard(problems)  # T12: hostile weight/point_count dropped, never coerced, 0 SCRIPT ERROR
 	_check_absent_instances_clears_session(problems)  # G2: absent `instances` still adopts (behavioral half; the WARNING half is pytest's)
 
 	# Sanity: pytest is run by the orchestrator out-of-band; here we just confirm our
@@ -1492,6 +1493,44 @@ func _check_string_ctor_guard(problems: Array[String]) -> void:
 		problems.append("[t1] %d SCRIPT ERROR(s) during the String()-guard block (aborted leaf?) — last: %s" % [logger.count, logger.last])
 	if problems.size() == n0:
 		print("[splat-studio][t1] non-string id/variant/tool/path fail closed, never coerced, 0 SCRIPT ERROR (Logger-counted) OK")
+
+
+# ─── T12. float()/int() ctor hazard on doc-controlled weight / point_count ───────────
+# float("abc") / int(true) coerce silently (or raise for Array/Dict/null). Convention = the
+# id/path one: the variant entry is DROPPED (never coerced). Logger-counted, same as T1.
+func _check_numeric_ctor_guard(problems: Array[String]) -> void:
+	var n0 := problems.size()
+	var logger := _ScriptErrCounter.new()
+	OS.add_logger(logger)
+	var bads := ["\"abc\"", "\"1\"", "true", "false", "[]", "[1]", "{}", "null"]
+	for b in bads:
+		for key in ["weight", "point_count"]:
+			var v = JSON.parse_string('{"id":"h","path":"","%s":%s}' % [key, b])
+			var good = {"id": "g", "path": "", "point_count": 3, "weight": 2.0}
+			var s := SplatStudio.new()
+			s.set_variants([v, good])
+			var got: Array = s._variants
+			if got.size() != 1 or String(got[0].get("id", "")) != "g":
+				problems.append("[t12] hostile %s=%s not dropped (kept %d entries)" % [key, b, got.size()])
+			s.free()
+	# Direct _variants (bypassing normalize): point_counts() must not coerce/raise.
+	var s2 := SplatStudio.new()
+	s2._variants = [{"id": "x", "point_count": "abc"}, {"id": "y", "point_count": true}, {"id": "z", "point_count": 7.0}]
+	var pc := s2.point_counts()
+	if int(pc.get("x", -1)) != 0 or int(pc.get("y", -1)) != 0 or int(pc.get("z", -1)) != 7:
+		problems.append("[t12] point_counts() coerced hostile point_count: %s" % str(pc))
+	s2.free()
+	# Valid JSON-float numbers are kept and weight stays a float.
+	var s3 := SplatStudio.new()
+	s3.set_variants([JSON.parse_string('{"id":"k","path":"","weight":2,"point_count":5}')])
+	if s3._variants.size() != 1 or float(s3._variants[0]["weight"]) != 2.0 or int(s3.point_counts().get("k", -1)) != 5:
+		problems.append("[t12] valid numeric weight/point_count rejected or mangled")
+	s3.free()
+	OS.remove_logger(logger)
+	if logger.count != 0:
+		problems.append("[t12] %d SCRIPT ERROR(s) during numeric-guard block — last: %s" % [logger.count, logger.last])
+	if problems.size() == n0:
+		print("[splat-studio][t12] hostile weight/point_count dropped, never coerced, 0 SCRIPT ERROR (Logger-counted) OK")
 
 
 func _check_string_ctor_guard_body(problems: Array[String]) -> void:
