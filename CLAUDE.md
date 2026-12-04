@@ -211,12 +211,16 @@ Godot smokes: pass = exit 0 and no output line starting `SCRIPT ERROR`.
 Stage order is fixed (`ingest,train_base,decompose,label,export,transmission`; out-of-order or
 duplicate `--stages` is rejected). `--stages export` alone is the M1 *neutral* path: on a
 decompose-built asset it would replace the relightable `asset.vply` with the neutral placeholder.
-Shipped contract (T18): **`run.py`** (not the export stage) refuses a lone `export` over a
-decompose-built asset (`decompose_mode: true` in `metrics_export.json`; `_export_overwrite_refusal` in
-`precompute/run.py`, both `--asset` and `--all-assets` paths) unless `--neutral` (`run.py --help`: "allow a lone
-`export` to overwrite a decompose-built (relightable) asset with the M1 neutral placeholder (default: refuse)").
-The refusal keys off `decompose_mode` only and is skipped when `decompose`/`label` is in `--stages`; a direct
-`python -m precompute.stages.export` call has no such guard.
+Shipped contract (T18, hardened T27): **`run.py`** (not the export stage; `_export_overwrite_refusal` in
+`precompute/run.py`, both `--asset` and `--all-assets` paths) refuses a lone `export` (no `decompose`/`label` in
+`--stages`) when the built dir shows a decompose-built (relightable) asset: (a) `asset_env_sh.json` exists next to
+it (exact marker; refuses even if `asset.vply` is absent), OR (b) `metrics_export.json` says `decompose_mode: true`
+AND `asset.vply` exists, OR (c) `metrics_export.json` is unreadable/corrupt/non-dict AND `asset.vply` exists
+(fail closed). Fresh dirs, neutral-built assets, and `decompose_mode: true` with no `asset.vply` and no marker are
+NOT refused. `--all-assets` lists every offender before exiting nonzero (nothing runs). `--neutral` bypasses all
+of it (`run.py --help`: "allow a lone `export` to overwrite a decompose-built (relightable) asset with the M1
+neutral placeholder (default: refuse)"), deletes `asset_env_sh.json`, and prints a stderr warning if `export` is
+not in `--stages`. A direct `python -m precompute.stages.export` call has no such guard.
 
 Blender tests (`test_blender_carpet_export.py`) locate Blender via `SPLAT_BLENDER` (explicit,
 never falls through) → `PATH` → `/snap/bin/blender`; absent Blender SKIPS them unless
