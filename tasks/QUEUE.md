@@ -5,6 +5,13 @@ truth for what's done; this file only orders what's OPEN. The factory takes from
 gated rows (noting why), and treats FILLER rows as parallel/anytime slices. Rows under
 **Parked — owner-gated** are NOT factory work: never take them.
 
+> ✅ **ORCHESTRATED HARDENING RUN DONE (2026-12-04): SHIPPED v0.33.0** (T5–T38, shas in
+> `CHANGELOG.md` [0.33.0]). Silent skips closed (`REQUIRE_BLENDER/CUDA/GODOT`), export/transmission/
+> train_base/refresh_baseline gates fail closed and publish-after-gate, `run.py` stage-order +
+> export-overwrite refusal (`--neutral`), GDScript format-specifier scanner, gate matrix
+> (`docs/gate-matrix.md`). No GDGS diffs. Nothing pushed (`allow_push:false`); tag cut by the
+> orchestrator after merge. Parked/Gated rows untouched.
+
 > ✅ **PRIOR SCOPED RUN DONE (2026-07-19, Kimi K3 alt-model eval #2): Paint cross-dab #1 SHIPPED
 > v0.25.1** (`663a562` + tag, reconcile `35a3220`). Planner-reconciled + INDEPENDENTLY re-verified
 > (mutation proof: gate red on buggy code 28/32, green on fix; pytest 141). No BLOCKER/MAJOR. Nothing
@@ -241,7 +248,7 @@ flight, not yet a task.
 | # | Task | Size | Note |
 |---|------|------|------|
 | ~~—~~ | ~~`tasks/2026-07-27-carpet-contract-hardening.md`~~ (items 1/2/3/10 + residuals A/5/6/8) | M | ✅ **SHIPPED v0.31.0 + v0.32.0 (planner-verified GREEN).** pytest 298; the four load-bearing predicates (item 1 destroy-guard, item 10 sidecar reservation, item A loader type guard, item A Python mirror) all mutation-proven RED→GREEN in the MAIN tree. `c90afe0`/`541e21b`+tags. Only documented standing notes (12/13, 9/11) + D11 remain. |
-| **1** | **NEW: `String()`-on-doc hazard in `scatter_core.gd` / `splat_studio.gd`** — the same doc-controlled hard-crash class item A fixed in `carpet_loader.gd`, but item A was loader-scoped. Apply the same TYPE GUARD + `str()` treatment to every doc-controlled string field these two read (`open_doc`/`apply_ops`/`load_from` schema/frame/tool/id). | S | Reachable, mutation-provable, low-risk; direct mirror of the just-shipped item A pattern (copy the gate shape). Highest-value factory-eligible code work in the queue. Not armed — owner's call. |
+| ~~1~~ | ~~`String()`-on-doc hazard in `scatter_core.gd` / `splat_studio.gd`~~ | S | ✅ **SHIPPED v0.32.1 (T1 `a3ab797` + gate T4 `85b7c80`), extended to env-sh/ply loader (T8 `b3a4225`), env-sh cells (T11 `f8245af`), splat_studio numerics (T12 `62c11f4`).** Type guard + fail-closed; Logger-counted gate. |
 | ~~—~~ | ~~`tasks/2026-07-27-m4-blender-carpet-export.md`~~ (M4 task 6 — Blender carpet-export) | M | ✅ **SHIPPED v0.30.0+v0.30.1 (2026-07-28, planner-verified GREEN).** `blender/splat_carpet_export.py` + `carpet_export_core.py` + `ply_header.py` + one loader conversion. 5 owner-session rounds caught+fixed a fail-open (out↔sidecar aliasing) + 2 bypasses. pytest 262; aliasing guard mutation-proved RED. `5109f0e`+`d4ca10d`. Opened D11 (glTF 180° yaw) + the hardening task above. |
 | ~~1~~ | ~~`tasks/2026-07-25-schema-v2-emission.md`~~ (SCHEMA v2 — add `emission` channel) | M | ✅ **SHIPPED v0.29.0 (2026-07-26, planner-verified GREEN).** emission_r/g/b + SCHEMA_VERSION 1→2 + exporter + Godot importer (48→64 B) + relight.glsl (unlit additive) in ONE commit (`8356650`). Back-compat (v1→emission=0), default-0 byte-identical render. pytest 163; additivity mutation-proved RED; real-Godot smoke on v1 mirror PASS emission=[0,0]. Buffer layout + MINOR in `docs/decisions.md`. |
 | ⏸ | ~~`tasks/2026-07-24-label-v2-segmodel.md`~~ (`label` v2 — open-vocab seg backend) | XL | ⏸ **PARKED 2026-07-25 — reframed.** The classifier→constant-trans chain is scaffolding around a v1 shortcut. `decompose` (GI-GS) ALREADY estimates opaque PBR (albedo/normal/rough); the ONLY gap a classifier addressed is **transmission/translucency**, which standard PBR/seg models don't output. Superseded by the transmission-estimation survey (`docs/decisions.md` 2026-07-25). Revisit only if per-Gaussian transmission needs a labeling assist. |

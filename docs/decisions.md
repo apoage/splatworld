@@ -609,3 +609,35 @@ parts of each:
 
 We deliberately keep relit rendering in Godot and use Blender only as an instruction-producer
 (layout + selection), not as a splat renderer.
+
+## 2026-12-04 — orchestrated hardening run (v0.33.0): conventions that now hold
+
+Slices T5–T38 (shas in `CHANGELOG.md` [0.33.0]). Decisions and lessons, recorded once:
+
+- **Silent-skip class.** The 0.32.1 gate (277 passed / 21 skipped) hid 21 Blender tests behind a
+  silent skip. Convention: any optional-tool test (Blender, CUDA, Godot) must honour a
+  `REQUIRE_<TOOL>=1` env flag that turns absence into a FAILURE (T5 `REQUIRE_BLENDER`, T22
+  `REQUIRE_CUDA` / `REQUIRE_GODOT` + `GODOT_BIN` resolver). The release gate runs with all three set
+  and must show 0 skipped.
+- **Publish-after-gate (train_base / refresh_baseline).** Outputs are written to `.tmp`, gated, and
+  only then `os.replace`d into the trusted path. A refused run exits 3, writes `*_refused.json`
+  (`metrics_train_base_refused.json` for train_base) and leaves the previous artifact byte-identical
+  (T17, T16, T26 pins the `main()` order with an AST test).
+- **run.py refusal contract.** Stage order is fixed and validated; `--steps/--fps <= 0` rejected. A lone
+  `export` is refused over a decompose-built asset, evaluated before any subprocess in both `--asset`
+  and `--all-assets`: (a) `asset_env_sh.json` marker present, (b) `metrics_export.json`
+  `decompose_mode: true` + `asset.vply`, (c) unreadable metrics + `asset.vply` (fail closed).
+  `--neutral` is the only bypass and deletes the marker (T18, T27; CLAUDE.md paragraph in T30).
+  A direct `python -m precompute.stages.export` has no such guard (unchanged, documented).
+- **GDScript `%` grammar scanner (T24/T25).** Godot 4.7 raises a runtime error on unsupported format
+  specifiers (e.g. `%g`, `%e`, `%.3e`); a static scanner over every string literal with the engine's
+  real grammar is now part of the gate. Doc-controlled values are type-guarded and fail closed;
+  Logger-counted `SCRIPT ERROR` gates (`string_guard_gate.gd`) replace output grepping (T1/T4/T8/T11/T12/T14).
+- **Gate matrix.** `docs/gate-matrix.md` + `test_gate_matrix.py`: every `STAGE_ORDER` stage maps to a
+  named refusing test, AST-checked (T34, closure T38).
+- **PLUGIN DIFF rule (restated).** Every diff to `godot/addons/gdgs/` is recorded in this file. This
+  run made NO GDGS diffs: `git diff 9f1747a~15 HEAD -- godot/addons` (base `983311f`) is empty,
+  verified 2026-12-04. No schema change either (still `splat_relight_schema 2`).
+- **Not done / carried:** train_base writes ply then metrics non-atomically as a pair and nothing
+  invalidates a stale `decompose.vply` after a retrain (D1 review P3s); no tags are cut by workers —
+  the orchestrator tags after merge.

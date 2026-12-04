@@ -5,6 +5,32 @@ All notable changes. Versions are bumped by the dark-factory release ritual
 
 ## [Unreleased]
 
+## [0.33.0] — 2026-12-04
+Orchestrated hardening run: every merged slice since 0.32.1 (T5–T38). Test-gate and fail-closed
+work only; no GDGS plugin diffs, no schema change, no new runtime features. Strict gate (all
+REQUIRE_* flags set): pytest 414 passed, 0 skipped; 5 Godot gates exit 0 with 0 `SCRIPT ERROR`. (0.32.1's "277 passed / 21 skipped" line above was true at that
+time and is left as history; the 21 skips were the silently-skipped Blender tests, fixed by T5.)
+
+- **T5 `6bfd9f9`:** Blender resolved via `SPLAT_BLENDER` → `PATH` → `/snap/bin/blender`; `REQUIRE_BLENDER=1` turns the silent skip into a failure.
+- **T22 `9447349`:** `REQUIRE_CUDA=1` / `REQUIRE_GODOT=1` (+ `GODOT_BIN` resolver) likewise turn silent skips into failures.
+- **T6 `b91b338`:** `export` refuses non-finite xyz/scale/rot, zero-norm quaternions and out-of-schema labels; `validate_ranges` rejects unknown keys.
+- **T10 `ce164a8`:** zero-norm quaternion guard pinned with a raw-PLY test; stale `metrics_export_refused.json` dropped on a successful export.
+- **T7 `1a06ace`:** transmission gates made non-vacuous (out-of-schema labels, n==0, independent `counts_consistent`); `--require-foliage` (default off). **T13 `9f1747a`:** `counts_consistent` pinned against the n-counted tautology; `match=` on exit tests.
+- **T8 `b3a4225`:** type guards for env-sh `frame` and ply loader format; new `string_guard_gate.gd` (Logger-counted). **T11 `f8245af`:** env-sh coefficient cells type-guarded (bool/string/array/dict/null → flat ambient). **T12 `62c11f4`:** `splat_studio` doc-controlled `weight`/`point_count` type-guarded (dropped, never coerced). **T14 `8ede559`:** env-SH float32 overflow guard (cell bound, post-scale finite check, warning with path/index/bound).
+- **T24 `14eb1e0` + T25 `3382be7`:** static scanner for unsupported GDScript format specifiers, using Godot 4.7's real `%` grammar over every string literal; two `%.3e` fixed in `relight_smoke`.
+- **T15 `5b1ef01`, T18 `471c196`, T27 `b9945b4` (run.py):** see behaviour changes below.
+- **T17 `ec4e0c5`, T26 `9d30d16`:** `train_base` gates BEFORE publishing; `main()` publish order pinned by an AST test; `.tmp` cleaned on write failure; FATAL mirrored to stderr.
+- **T16 `28f12c6`:** `refresh_baseline` gates before publishing, `--min-psnr` floor, finite-floor and `n_gaussians` type guards.
+- **T21 `22d7c00`:** ingest finalize-gate tests (zero registered, dense mismatch, non-finite reproj, reproj ≥ 2.0 px, low_registration warn-only).
+- **T19b `183066e`, T30 `d31f097`, docs lane T29/T31 `21d43bb`:** CLAUDE.md files, README and `docs/pipeline.md` corrected to shipped behaviour (Godot 4.7, `.vply`, stage list from `STAGE_ORDER`, refusal contract); docs-truth tests.
+- **T34 `4d983ba` + T38 `50e8df2`:** `docs/gate-matrix.md` + `test_gate_matrix.py` — every `STAGE_ORDER` stage has a gate pinned by a named refusing test (AST-checked, test must call the stage); closure pins decompose frozen-albedo, label `min_classes`/`max_class_frac` alone, ingest main→finalize wiring.
+
+**Behaviour changes users will notice**
+- `run.py` rejects out-of-order or duplicate `--stages`, and `--steps` / `--fps` ≤ 0; fails on an empty `--all-assets`; clean errors for a missing raw dir / empty `--gpus` (T15, T18).
+- `run.py` refuses a lone `export` over a decompose-built asset (marker `asset_env_sh.json`, or `decompose_mode: true` + `asset.vply`, or corrupt metrics with `asset.vply` present — fail closed); `--all-assets` lists every offender and runs nothing. `--neutral` overrides and deletes the marker (T18, T27).
+- `train_base` and `refresh_baseline` gate before publishing; a refused run exits 3 with `*_refused.json` and leaves the previous ply + metrics byte-identical (T16, T17).
+- `export` and `transmission` refuse inputs that previously passed silently (T6, T7).
+
 ## [0.32.1] — 2026-12-04
 String()-constructor hazard hardening (T1) + gate-strength follow-up (T4, from review R1).
 
