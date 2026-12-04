@@ -73,10 +73,40 @@ static func load(path: String) -> RelightGaussianResource:
 		if not property_map.has(name):
 			push_error("[relight] %s: missing required property '%s'" % [path, name])
 			return null
-	var has_label: bool = property_map.has("label")
-	# v2 emission columns are OPTIONAL (absent in v1) -> default 0 when missing.
-	var has_emission: bool = property_map.has("emission_r") \
-		and property_map.has("emission_g") and property_map.has("emission_b")
+	# Declared property types: every float column MUST be declared `float` (decode_float
+	# would silently mis-decode double/uchar/...); label MUST be present and `uchar`.
+	for name in REQUIRED_FLOATS:
+		var t := str(property_map[name].get("type", ""))
+		if t != "float":
+			push_error("[relight] %s: property '%s' declared '%s', expected 'float'" % [path, name, t])
+			return null
+	# `label` is required in BOTH v1 and v2 (schema.py LABEL_FIELD); absent -> refuse, never default 0.
+	if not property_map.has("label"):
+		push_error("[relight] %s: missing required property 'label'" % path)
+		return null
+	var label_t := str(property_map["label"].get("type", ""))
+	if label_t != "uchar":
+		push_error("[relight] %s: property 'label' declared '%s', expected 'uchar'" % [path, label_t])
+		return null
+	var has_label := true
+	# v2 emission columns are all-or-none: absent entirely (v1) -> 0; PARTIAL -> refuse.
+	var emission_cols := ["emission_r", "emission_g", "emission_b"]
+	var n_emis := 0
+	for name in emission_cols:
+		if property_map.has(name):
+			n_emis += 1
+	if n_emis != 0 and n_emis != 3:
+		for name in emission_cols:
+			if not property_map.has(name):
+				push_error("[relight] %s: partial emission columns, missing '%s'" % [path, name])
+				return null
+	var has_emission: bool = n_emis == 3
+	if has_emission:
+		for name in emission_cols:
+			var et := str(property_map[name].get("type", ""))
+			if et != "float":
+				push_error("[relight] %s: property '%s' declared '%s', expected 'float'" % [path, name, et])
+				return null
 
 	var count := int(vertex.get("count", 0))
 	var stride := int(vertex.get("stride", 0))
