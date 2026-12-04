@@ -107,7 +107,7 @@ def test_landed_assignment_gate_fires_on_broken_mask(tmp_path, monkeypatch):
                         lambda label, tbl: np.zeros(len(label), np.float32))
     monkeypatch.setattr(sys, "argv",
                         ["transmission", "--in", str(inp), "--out", str(out)])  # leaf/grass 0.5
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit, match="trans not assigned"):
         trans_mod.main()
 
     assert out.read_bytes() == sentinel                    # not clobbered
@@ -140,7 +140,7 @@ def test_out_of_range_flag_fails_without_clobber(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv",
                         ["transmission", "--in", str(inp), "--out", str(out),
                          "--trans-leaf", "1.5"])
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit, match="out of"):
         trans_mod.main()
 
     assert out.read_bytes() == sentinel                    # not clobbered
@@ -149,13 +149,13 @@ def test_out_of_range_flag_fails_without_clobber(tmp_path, monkeypatch):
 
 # ---- T7: non-vacuous accounting gates (audit item 4 / P3) ----
 
-def _clobber_guard(tmp_path, monkeypatch, labels, extra=None):
+def _clobber_guard(tmp_path, monkeypatch, labels, match, extra=None):
     """Run the stage on `labels` expecting SystemExit; assert the prior --out was not clobbered."""
     inp = tmp_path / "asset.ply"
     _make_asset(inp, labels)
     out = tmp_path / "out.ply"
     out.write_bytes(b"PRIOR")
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit, match=match):
         _run(monkeypatch, inp, out, extra)
     assert out.read_bytes() == b"PRIOR"
     assert not (tmp_path / "metrics_transmission.json").exists()
@@ -164,17 +164,17 @@ def _clobber_guard(tmp_path, monkeypatch, labels, extra=None):
 def test_p3_all_out_of_schema_label_fails(tmp_path, monkeypatch):
     # audit P3 fixture: no leaf/grass, every gaussian label 7 (not in schema.LABELS)
     assert 7 not in schema.LABELS
-    _clobber_guard(tmp_path, monkeypatch, [7] * 6)
+    _clobber_guard(tmp_path, monkeypatch, [7] * 6, "out-of-schema")
 
 
 def test_any_out_of_schema_label_fails(tmp_path, monkeypatch):
-    _clobber_guard(tmp_path, monkeypatch, _LABELS + [9])
+    _clobber_guard(tmp_path, monkeypatch, _LABELS + [9], "out-of-schema")
 
 
 def test_n_other_counts_out_of_schema(tmp_path, monkeypatch):
-    # the metric itself must be non-tautological: counts_consistent False when others exist
-    # (observe via the fail message path -> check the helper-level behaviour in metrics when
-    # the gate is the only thing standing; here we just assert in-schema runs report 0).
+    # An all-in-schema run must report n_other_label == 0 and counts_consistent True.
+    # (The out-of-schema FATAL is covered by test_any_out_of_schema_label_fails; the
+    # non-tautology of counts_consistent is pinned by test_counts_consistent_fires_*.)
     inp = tmp_path / "asset.ply"
     _make_asset(inp, _LABELS)
     _run(monkeypatch, inp, tmp_path / "o.ply")
@@ -182,12 +182,33 @@ def test_n_other_counts_out_of_schema(tmp_path, monkeypatch):
     assert m["n_other_label"] == 0 and m["counts_consistent"] is True
 
 
+def test_counts_consistent_fires_when_per_label_count_wrong(tmp_path, monkeypatch):
+    # All labels in-schema (n_other == 0) but the per-label `counted` is wrong: LABELS.items()
+    # (what the counting loop iterates) omits "ground" while .keys() (what n_other uses)
+    # still lists it. n_other is independent of `counted`, so counted + n_other != n and the
+    # counts_consistent FATAL must fire. With the old tautological `n_other = n - counted`
+    # this would be n-n and the gate would never fire -> this test would go RED.
+    class _DropGroundItems(dict):
+        def items(self):
+            return [(k, v) for k, v in dict.items(self) if k != schema.LABEL_IDS["ground"]]
+
+    monkeypatch.setattr(schema, "LABELS", _DropGroundItems(schema.LABELS))
+    inp = tmp_path / "asset.ply"
+    _make_asset(inp, _LABELS)
+    out = tmp_path / "out.ply"
+    out.write_bytes(b"PRIOR")
+    with pytest.raises(SystemExit, match="counts \\+ other != n_gaussians"):
+        _run(monkeypatch, inp, out)
+    assert out.read_bytes() == b"PRIOR"
+    assert not (tmp_path / "metrics_transmission.json").exists()
+
+
 def test_zero_gaussians_fails(tmp_path, monkeypatch):
-    _clobber_guard(tmp_path, monkeypatch, [])
+    _clobber_guard(tmp_path, monkeypatch, [], "zero gaussians")
 
 
 def test_require_foliage_fails_without_foliage(tmp_path, monkeypatch):
-    _clobber_guard(tmp_path, monkeypatch, [0, 0, 3, 4], ["--require-foliage"])
+    _clobber_guard(tmp_path, monkeypatch, [0, 0, 3, 4], "--require-foliage set", ["--require-foliage"])
 
 
 def test_no_foliage_ok_by_default(tmp_path, monkeypatch):
