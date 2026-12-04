@@ -38,6 +38,36 @@ import numpy as np
 from precompute.core import colmap_io, ply_io
 
 
+GATE_REFUSED_EXIT = 3   # same as train_base.GATE_REFUSED_EXIT
+
+
+def check_min_psnr(v) -> float:
+    """A NaN/Inf floor makes `psnr < floor` always False and silently disables the gate."""
+    v = float(v)
+    if not math.isfinite(v):
+        raise SystemExit(f"[refresh_baseline] FATAL: --min-psnr must be finite, got {v}")
+    return v
+
+
+def _min_psnr_arg(s):
+    try:
+        return check_min_psnr(s)
+    except SystemExit as e:
+        raise argparse.ArgumentTypeError(str(e.code))
+
+
+def _train_base_floor() -> float:
+    # single source of truth: train_base's floor (lazy: train_base imports torch/gsplat)
+    from precompute.stages import train_base
+    return float(train_base.DEFAULT_MIN_PSNR_DB)
+
+
+def __getattr__(name):
+    if name == "DEFAULT_MIN_PSNR_DB":
+        return _train_base_floor()
+    raise AttributeError(name)
+
+
 def load_views(sparse: str, images: str):
     """Load the COLMAP model + undistorted images exactly as train_base/decompose do.
     Returns (Ks, viewmats, gts, names) with gts as uint8 (H,W,3) CPU tensors."""
@@ -118,7 +148,7 @@ def heldout_psnr(g: dict, sh, sh_degree, Ks, viewmats, gts, test_idx, W, H, gpu)
     return float(np.mean(psnrs)) if psnrs else float("nan")
 
 
-def refresh_baseline(inp, sparse, images, out, *, test_every=8, gpu=0,
+def refresh_baseline(inp, sparse, images, out, *, test_every=8, gpu=0, min_psnr=None,
                      _load_views=load_views, _heldout_psnr=heldout_psnr):
     """Read the cleaned cloud, re-render its held-out views, write metrics_<stem>.json.
 
@@ -151,21 +181,44 @@ def refresh_baseline(inp, sparse, images, out, *, test_every=8, gpu=0,
         "image_wh": [W, H],
         "wall_time_s": round(time.time() - t0, 1),
     }
-    with open(out, "w") as f:
+    # ---- fail-closed gates (mirror train_base T17): gate BEFORE publish. A refusal writes
+    # only metrics_<stem>_refused.json and leaves any prior metrics_<stem>.json byte-identical
+    # (decompose trusts that exact path). SystemExit survives python -O.
+    floor = _train_base_floor() if min_psnr is None else check_min_psnr(min_psnr)
+    try:
+        if n <= 0:
+            raise SystemExit("[refresh_baseline] FATAL: cleaned cloud has 0 gaussians")
+        if len(test_idx) == 0:
+            raise SystemExit(
+                "[refresh_baseline] FATAL: no held-out test views (got "
+                f"{n_imgs} images with --test-every {test_every}) — cannot recompute a "
+                "held-out PSNR baseline")
+        if not psnr_finite:
+            raise SystemExit("[refresh_baseline] FATAL: held-out PSNR is not finite (NaN/Inf)")
+        if psnr < floor:
+            raise SystemExit(
+                f"[refresh_baseline] FATAL: held-out PSNR {psnr:.2f} dB is below --min-psnr "
+                f"{floor} dB — refusing to bless it as a baseline (it would disable the "
+                "decompose budget gate)")
+    except SystemExit as e:
+        rpath = os.path.join(os.path.dirname(os.path.abspath(out)),
+                             os.path.splitext(os.path.basename(out))[0] + "_refused.json")
+        with open(rpath, "w") as f:
+            json.dump(metrics, f, indent=2)
+        if isinstance(e.code, str):
+            print(e.code, flush=True)
+        print(f"[refresh_baseline] REFUSED: metrics -> {rpath} (prior {os.path.basename(out)} "
+              "left untouched)", flush=True)
+        raise SystemExit(GATE_REFUSED_EXIT)
+    tmp = out + ".tmp"
+    with open(tmp, "w") as f:
         json.dump(metrics, f, indent=2)
+    os.replace(tmp, out)
+    rpath = os.path.join(os.path.dirname(os.path.abspath(out)),
+                         os.path.splitext(os.path.basename(out))[0] + "_refused.json")
+    if os.path.exists(rpath):
+        os.remove(rpath)
     print(f"[refresh_baseline] metrics -> {out}", flush=True)
-
-    # ---- fail-closed gates (mirror train_base): a metric that FAILS if this broke ----
-    # raise SystemExit (survives python -O). Written metrics stay on disk for inspection.
-    if n <= 0:
-        raise SystemExit("[refresh_baseline] FATAL: cleaned cloud has 0 gaussians")
-    if len(test_idx) == 0:
-        raise SystemExit(
-            "[refresh_baseline] FATAL: no held-out test views (got "
-            f"{n_imgs} images with --test-every {test_every}) — cannot recompute a "
-            "held-out PSNR baseline")
-    if not psnr_finite:
-        raise SystemExit("[refresh_baseline] FATAL: held-out PSNR is not finite (NaN/Inf)")
     print(f"[refresh_baseline] DONE  N={n}  PSNR(heldout,full)={psnr:.2f} dB  -> {out}",
           flush=True)
     return metrics
@@ -184,6 +237,8 @@ def main():
     ap.add_argument("--test-every", dest="test_every", type=int, default=8,
                     help="held-out cadence: view i is a test view iff i %% test_every == 0 "
                          "(default 8, matches train_base/decompose).")
+    ap.add_argument("--min-psnr", dest="min_psnr", type=_min_psnr_arg, default=None,
+                    help="refuse a held-out PSNR below this (dB); default = train_base's floor")
     ap.add_argument("--gpu", type=int, default=0)
     args = ap.parse_args()
 
@@ -191,7 +246,7 @@ def main():
     out = args.out or os.path.join(os.path.dirname(os.path.abspath(args.inp)),
                                    f"metrics_{stem}.json")
     refresh_baseline(args.inp, args.sparse, args.images, out,
-                     test_every=args.test_every, gpu=args.gpu)
+                     test_every=args.test_every, gpu=args.gpu, min_psnr=args.min_psnr)
 
 
 if __name__ == "__main__":

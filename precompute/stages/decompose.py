@@ -479,7 +479,18 @@ def read_verified_baseline_psnr(tb_metrics_path, n_gaussians_loaded):
     except Exception:
         return None
     tb_n = tb.get("n_gaussians")
-    if tb_n is not None and int(tb_n) != int(n_gaussians_loaded):
+    if tb_n is None:
+        raise SystemExit(
+            "[decompose] FATAL: train_base baseline metrics lacks n_gaussians — cannot "
+            "verify it describes the loaded cloud (48k-clobber class); refusing to gate "
+            "against it")
+    if isinstance(tb_n, bool) or not isinstance(tb_n, (int, float)) \
+            or not math.isfinite(tb_n) or tb_n != int(tb_n):
+        raise SystemExit(
+            f"[decompose] FATAL: train_base baseline metrics n_gaussians={tb_n!r} is not a "
+            "number — cannot verify it describes the loaded cloud; refusing to gate "
+            "against it")
+    if int(tb_n) != int(n_gaussians_loaded):
         raise SystemExit(
             f"[decompose] FATAL: train_base baseline mismatch — "
             f"metrics_train_base.json n_gaussians={tb_n} but the loaded train_base.ply "

@@ -121,3 +121,141 @@ def test_guard_accepts_refreshed_baseline_and_refuses_wrong_count(tmp_path):
     D.enforce_rerender_budget(24.0, True, 25.0, 1.5)          # 24.0 >= 25.0 - 1.5 -> ok
     with pytest.raises(SystemExit):
         D.enforce_rerender_budget(22.0, True, 25.0, 1.5)      # 22.0 < 23.5 -> FATAL
+
+
+def _stub_views_and_psnr(psnr):
+    def lv(sparse, images):
+        return [None] * 9, [None] * 9, [np.zeros((4, 4, 3), np.uint8) for _ in range(9)], \
+            [f"v{i}" for i in range(9)]
+
+    def hp(*a, **k):
+        return psnr
+    return lv, hp
+
+
+def test_refresh_baseline_refuses_psnr_below_train_base_floor(tmp_path, capsys):
+    """T16(5): a 3 dB held-out PSNR must NOT be accepted as a baseline (it would turn the
+    decompose budget gate into gate-off). Floor = train_base's constant, not a duplicate."""
+    import pytest
+    from precompute.stages import train_base as TB
+    ply = tmp_path / "train_base_clean.ply"
+    _write_tiny_standard_ply(ply, 7)
+    lv, hp = _stub_views_and_psnr(3.0)
+    out = str(tmp_path / "metrics_train_base_clean.json")
+    with pytest.raises(SystemExit) as ei:
+        RB.refresh_baseline(str(ply), "S", "I", out, _load_views=lv, _heldout_psnr=hp)
+    assert ei.value.code == RB.GATE_REFUSED_EXIT == 3
+    assert "below --min-psnr" in capsys.readouterr().out
+    # explicit override lowers the floor; default floor is train_base's constant
+    assert RB.DEFAULT_MIN_PSNR_DB == TB.DEFAULT_MIN_PSNR_DB
+    RB.refresh_baseline(str(ply), "S", "I", out, min_psnr=2.0, _load_views=lv, _heldout_psnr=hp)
+
+
+def test_decompose_refuses_baseline_without_n_gaussians(tmp_path):
+    """T16(6): a baseline metrics json lacking n_gaussians cannot be verified against the
+    loaded cloud -> REFUSE, not trust (audit probe P4 returned 5.0)."""
+    import pytest
+    p = tmp_path / "metrics_train_base.json"
+    p.write_text(json.dumps({"psnr_heldout_db": 5.0}))
+    with pytest.raises(SystemExit, match="lacks n_gaussians"):
+        D.read_verified_baseline_psnr(str(p), 2000)
+
+
+def _refuse(ply, out, psnr=3.0, **kw):
+    lv, hp = _stub_views_and_psnr(psnr)
+    import pytest
+    with pytest.raises(SystemExit) as ei:
+        RB.refresh_baseline(str(ply), "S", "I", out, _load_views=lv, _heldout_psnr=hp, **kw)
+    return ei.value
+
+
+def test_refused_baseline_never_lands_at_trusted_path(tmp_path):
+    """R13 MAJOR-1 probe: stub PSNR 3.0, n=7. The trusted path must NOT exist afterwards,
+    decompose must fail on it, and the refusal record sits in metrics_<stem>_refused.json."""
+    import pytest
+    ply = tmp_path / "train_base_clean.ply"
+    _write_tiny_standard_ply(ply, 7)
+    out = str(tmp_path / "metrics_train_base_clean.json")
+    e = _refuse(ply, out)
+    assert e.code == 3
+    assert not os.path.exists(out)
+    refused = json.load(open(tmp_path / "metrics_train_base_clean_refused.json"))
+    assert refused["n_gaussians"] == 7 and refused["psnr_heldout_db"] == 3.0
+    # absent baseline -> decompose gets None (gate then refuses unverifiable), never 3.0
+    assert D.read_verified_baseline_psnr(out, 7) is None
+
+
+def test_refused_run_leaves_prior_good_baseline_byte_identical(tmp_path):
+    ply = tmp_path / "train_base_clean.ply"
+    _write_tiny_standard_ply(ply, 7)
+    out = tmp_path / "metrics_train_base_clean.json"
+    lv, hp = _stub_views_and_psnr(24.0)
+    RB.refresh_baseline(str(ply), "S", "I", str(out), _load_views=lv, _heldout_psnr=hp)
+    before = out.read_bytes()
+    assert _refuse(ply, str(out)).code == 3
+    assert out.read_bytes() == before
+    assert (tmp_path / "metrics_train_base_clean_refused.json").exists()
+    assert not (tmp_path / "metrics_train_base_clean.json.tmp").exists()
+
+
+def test_success_removes_stale_refused_file(tmp_path):
+    ply = tmp_path / "train_base_clean.ply"
+    _write_tiny_standard_ply(ply, 7)
+    out = str(tmp_path / "metrics_train_base_clean.json")
+    _refuse(ply, out)
+    refused = tmp_path / "metrics_train_base_clean_refused.json"
+    assert refused.exists()
+    lv, hp = _stub_views_and_psnr(24.0)
+    RB.refresh_baseline(str(ply), "S", "I", out, _load_views=lv, _heldout_psnr=hp)
+    assert os.path.exists(out) and not refused.exists()
+
+
+def test_main_wires_min_psnr_from_argv(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(RB, "refresh_baseline", lambda *a, **k: seen.update(k))
+    monkeypatch.setattr("sys.argv", ["rb", "--in", "x.ply", "--sparse", "s", "--images", "i",
+                                     "--min-psnr", "20"])
+    RB.main()
+    assert seen["min_psnr"] == 20.0
+
+
+def test_nonfinite_min_psnr_rejected_refresh_baseline(tmp_path, monkeypatch, capsys):
+    import pytest
+    for bad in ("nan", "inf", "-inf"):
+        monkeypatch.setattr("sys.argv", ["rb", "--in", "x.ply", "--sparse", "s", "--images",
+                                         "i", "--min-psnr=" + bad])
+        with pytest.raises(SystemExit) as ei:
+            RB.main()
+        assert ei.value.code == 2
+        assert "must be finite" in capsys.readouterr().err
+    # programmatic path too (NaN floor would disable the gate)
+    ply = tmp_path / "a.ply"
+    _write_tiny_standard_ply(ply, 7)
+    lv, hp = _stub_views_and_psnr(3.0)
+    with pytest.raises(SystemExit, match="must be finite"):
+        RB.refresh_baseline(str(ply), "S", "I", str(tmp_path / "m.json"), min_psnr=float("nan"),
+                            _load_views=lv, _heldout_psnr=hp)
+    assert not (tmp_path / "m.json").exists()
+
+
+def test_nonfinite_min_psnr_rejected_train_base(monkeypatch, capsys):
+    import pytest
+    from precompute.stages import train_base as TB
+    for bad in ("nan", "inf"):
+        monkeypatch.setattr("sys.argv", ["tb", "--sparse", "s", "--images", "i", "--out", "o",
+                                         "--min-psnr", bad])
+        with pytest.raises(SystemExit) as ei:
+            TB.main()
+        assert ei.value.code == 2
+        assert "must be finite" in capsys.readouterr().err
+
+
+def test_decompose_refuses_non_numeric_or_bool_n_gaussians(tmp_path):
+    import pytest
+    p = tmp_path / "metrics_train_base.json"
+    for bad in ('"7"', "true", "[7]", "7.5", '"abc"'):
+        p.write_text('{"n_gaussians": %s, "psnr_heldout_db": 20.0}' % bad)
+        with pytest.raises(SystemExit, match="n_gaussians"):
+            D.read_verified_baseline_psnr(str(p), 1)
+    p.write_text('{"n_gaussians": 7, "psnr_heldout_db": 20.0}')
+    assert D.read_verified_baseline_psnr(str(p), 7) == 20.0

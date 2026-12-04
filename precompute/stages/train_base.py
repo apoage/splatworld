@@ -26,7 +26,11 @@ from dataclasses import dataclass
 from gsplat import rasterization, DefaultStrategy
 from gsplat.strategy.ops import remove as _gs_remove
 from precompute.core import colmap_io, ply_io
+
 from precompute.core.gaussmath import SH_C0, rgb2sh  # noqa: F401  (SH_C0 kept for API parity)
+
+# Held-out PSNR floor (dB): train_base fails below it; refresh_baseline reuses it.
+DEFAULT_MIN_PSNR_DB = 15.0
 
 
 @dataclass
@@ -92,6 +96,14 @@ def knn_mean_dist(xyz, k=3):
     tree = cKDTree(xyz)
     d, _ = tree.query(xyz, k=k + 1)      # first neighbor is self
     return d[:, 1:].mean(axis=1)
+
+
+def finite_float(s):
+    """argparse type: a NaN/Inf --min-psnr makes `psnr < min_psnr` always False (gate off)."""
+    v = float(s)
+    if not math.isfinite(v):
+        raise argparse.ArgumentTypeError(f"--min-psnr must be finite, got {s!r}")
+    return v
 
 
 def check_gates(*, n_final, psnr, n_test, n_imgs, min_psnr, max_gaussians, test_every):
@@ -160,7 +172,7 @@ def main():
     ap.add_argument("--steps", type=int, default=7000)
     ap.add_argument("--sh-degree", type=int, default=3)
     ap.add_argument("--test-every", type=int, default=8)
-    ap.add_argument("--min-psnr", type=float, default=15.0,
+    ap.add_argument("--min-psnr", type=finite_float, default=DEFAULT_MIN_PSNR_DB,
                     help="fail the stage if held-out PSNR falls below this (dB)")
     # --- densification / budget control (perf-budget task) --------------------
     # Omit ALL three for the historical uncapped baseline behaviour (2.39M @ 7000
