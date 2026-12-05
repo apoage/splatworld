@@ -178,7 +178,7 @@ def _finite_min_psnr_drop(s):
     # standalone script); reject BEFORE earlier stages burn GPU time and decompose refuses.
     try:
         v = float(s)
-    except ValueError:
+    except (TypeError, ValueError):
         raise argparse.ArgumentTypeError(f"--min-psnr-drop must be a finite number, got {s!r}")
     if not math.isfinite(v):
         raise argparse.ArgumentTypeError(f"--min-psnr-drop must be finite, got {s!r}")

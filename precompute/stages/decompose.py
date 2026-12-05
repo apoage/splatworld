@@ -330,6 +330,17 @@ def albedo_variation(albedo_np: np.ndarray) -> float:
     return float(np.asarray(albedo_np).std(axis=0).max())
 
 
+def _is_finite_number(x):
+    """True only for a real, finite, non-bool int/float. Huge ints (10**400) make
+    math.isfinite raise OverflowError -> treated as non-finite (callers raise SystemExit(str))."""
+    if isinstance(x, bool) or not isinstance(x, (int, float)):
+        return False
+    try:
+        return math.isfinite(x)
+    except OverflowError:
+        return False
+
+
 def enforce_rerender_budget(psnr, psnr_finite, tb_psnr, min_psnr_drop, tb_metrics_path=""):
     """Held-out re-render budget gate (CLAUDE.md invariant #8): decompose MUST
     re-render held-out views within `min_psnr_drop` dB of train_base, else it soaked
@@ -348,17 +359,15 @@ def enforce_rerender_budget(psnr, psnr_finite, tb_psnr, min_psnr_drop, tb_metric
         raise SystemExit(
             "[decompose] FATAL: held-out re-render PSNR is not finite — cannot verify "
             "the re-render budget")
-    if (isinstance(tb_psnr, bool) or not isinstance(tb_psnr, (int, float))
-            or not math.isfinite(tb_psnr)):
+    if not _is_finite_number(tb_psnr):
         raise SystemExit(
             f"[decompose] FATAL: train_base baseline PSNR {tb_psnr!r} is not a finite number "
             "— cannot verify the re-render budget; refusing to pass a gate that did not run")
-    if (isinstance(min_psnr_drop, bool) or not isinstance(min_psnr_drop, (int, float))
-            or not math.isfinite(min_psnr_drop)):
+    if not _is_finite_number(min_psnr_drop):
         raise SystemExit(
             f"[decompose] FATAL: --min-psnr-drop {min_psnr_drop!r} is not finite — a NaN "
             "budget would silently pass every PSNR; refusing")
-    if not math.isfinite(psnr):
+    if not _is_finite_number(psnr):
         raise SystemExit(
             "[decompose] FATAL: held-out re-render PSNR is not finite — cannot verify "
             "the re-render budget")
@@ -399,8 +408,7 @@ def enforce_sign_consistency(metrics):
 
     def _need_finite(name, value, flag=None):
         # NaN/Inf/bool/non-number makes `x > t` / `x < t` False -> the gate would PASS.
-        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))
-                                  or not math.isfinite(value)):
+        if value is not None and not _is_finite_number(value):
             raise SystemExit(
                 f"[decompose] FATAL: normal-sign gate input {name}={value!r} is not a finite "
                 f"number{f' (--{flag})' if flag else ''} — cannot verify; refusing to pass a "
@@ -430,6 +438,7 @@ def enforce_sign_consistency(metrics):
             min_nb = si.get("min_domain_neighbors")
             mean_nb = dom.get("mean_neighbors")
             n_qwn = dom.get("n_query_with_neighbors")
+            _need_finite("min_domain_neighbors (neighbour floor)", min_nb, "sign-opposition-min-neighbors")
             _need_finite("opposition_domain.mean_neighbors", mean_nb)
             _need_finite("opposition_domain.n_query_with_neighbors", n_qwn)
             undersampled = ((n_qwn is not None and n_qwn <= 0) or
@@ -532,8 +541,7 @@ def read_verified_baseline_psnr(tb_metrics_path, n_gaussians_loaded):
     tb_psnr = tb.get("psnr_heldout_db")
     if tb_psnr is None:
         return None
-    if isinstance(tb_psnr, bool) or not isinstance(tb_psnr, (int, float)) \
-            or not math.isfinite(tb_psnr):
+    if not _is_finite_number(tb_psnr):
         raise SystemExit(
             f"[decompose] FATAL: train_base baseline metrics psnr_heldout_db={tb_psnr!r} is "
             "not a finite number — cannot verify the re-render budget; refusing to gate "
@@ -546,9 +554,13 @@ def budget_ok(psnr, psnr_finite, tb_psnr, min_psnr_drop):
     budget AND that this was verifiable. True only when the gate is active
     (`min_psnr_drop is not None`), the baseline exists, the PSNR is finite, and
     psnr >= tb_psnr - min_psnr_drop. None when it cannot be verified (gate disabled /
-    no baseline / non-finite). Bookkeeping only; the hard gate is
-    enforce_rerender_budget (which additionally REFUSES the unverifiable cases)."""
+    no baseline / ANY of psnr, baseline, drop non-finite or non-numeric). Bookkeeping
+    only; the hard gate is enforce_rerender_budget (which additionally REFUSES the
+    unverifiable cases)."""
     if min_psnr_drop is None or tb_psnr is None or not psnr_finite:
+        return None
+    if not (_is_finite_number(psnr) and _is_finite_number(tb_psnr)
+            and _is_finite_number(min_psnr_drop)):
         return None
     return bool(psnr >= tb_psnr - min_psnr_drop)
 
