@@ -7,7 +7,9 @@
 #   2. a 400-step train_base,export smoke train on pxl_144634 via run.py
 #      (the hardened stage assertions are the pass/fail signal; --min-psnr 12
 #      is the floor appropriate for 400 steps)
-#   3. the Godot data gate (smoke_test.gd) on the artifact just produced
+#   3. the Godot data gate (smoke_test.gd) on train_base.ply, THEN the relight
+#      importer gate (relight_smoke.gd -> RelightPlyLoader, strict) on the
+#      exported scratch asset.vply (T23: a loader refusal fails the build gate)
 #
 # On success:  prints `SMOKE OK (<total>s)` and exits 0.
 # On failure:  exits nonzero, naming the failing stage + last 30 log lines.
@@ -130,6 +132,22 @@ run "$GODOT_BIN" --headless --path godot --import \
 export SMOKE_ASSET="res://gs_assets/smoke_train_base.ply"
 export SMOKE_MIN_COUNT
 run "$GODOT_BIN" --headless --path godot --script res://relight/tools/smoke_test.gd
+unset SMOKE_ASSET   # NOT SMOKE_MIN_COUNT: stage 3b re-exports it (unset would drop it => 1e6 default)
+
+# --- stage 3b: relight importer gate on the EXPORTED asset.vply (T23) ----------
+# Headless, no GPU (dummy driver). Loads the scratch asset via RelightPlyLoader, which
+# refuses malformed/mis-typed PLYs (T8/T37); a refusal => RELIGHT_SMOKE_RESULT FAIL, rc 1.
+# Path is the scratch --out-root asset, NEVER assets/built. Absolute path: loader reads it directly.
+STAGE="relight_asset_load"
+ASSET_VPLY="$BUILT_ROOT/$ASSET/asset.vply"
+echo "=== smoke [3b/3] $STAGE ($ASSET_VPLY) ===" | tee -a "$LOG"
+if [ ! -f "$ASSET_VPLY" ]; then
+  echo "expected artifact missing: $ASSET_VPLY" | tee -a "$LOG"
+  false
+fi
+export SMOKE_ASSET="$ASSET_VPLY"
+export SMOKE_MIN_COUNT
+run "$GODOT_BIN" --headless --path godot --script res://relight/tools/relight_smoke.gd
 unset SMOKE_ASSET SMOKE_MIN_COUNT
 
 # --- done ---------------------------------------------------------------------
