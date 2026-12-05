@@ -161,8 +161,12 @@ def finalize_train_base(*, out, metrics, write_ply, n_final, psnr, n_test, n_img
                     min_psnr=min_psnr, max_gaussians=max_gaussians, test_every=test_every,
                     geometry=geometry)
     except SystemExit as e:
+        # T59: all current metrics keys kept; `refused`/`refused_reason` are pure additions
+        # (same shape as export's refusal file). The finite-gate cause is NOT derivable from
+        # the metrics, so it lives here.
+        reason = e.code if isinstance(e.code, str) else repr(e.code)
         with open(rpath, "w") as f:
-            json.dump(metrics, f, indent=2)
+            json.dump({**metrics, "refused": True, "refused_reason": reason}, f, indent=2)
         if isinstance(e.code, str):
             print(e.code, flush=True)
             print(e.code, file=sys.stderr, flush=True)   # mirror, like decompose.py

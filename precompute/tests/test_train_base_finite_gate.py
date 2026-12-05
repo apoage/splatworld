@@ -60,6 +60,9 @@ def _refuse(tmp_path, g, needle, capsys):
     assert not list(tmp_path.glob("*.tmp"))
     ref = json.loads((tmp_path / "metrics_train_base_refused.json").read_text())
     assert ref["marker"] == 1
+    # T59: the refused file says WHY (metrics look healthy for the finite gate)
+    assert ref["refused"] is True
+    assert isinstance(ref["refused_reason"], str) and needle in ref["refused_reason"]
 
 
 def test_a3_probe_xyz_nan_scale_inf_opacity_nan(tmp_path, capsys):

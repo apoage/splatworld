@@ -39,7 +39,9 @@ def test_refused_low_psnr_keeps_prior_pair(tmp_path):
     assert ei.value.code == tb.GATE_REFUSED_EXIT and ei.value.code != 0
     assert out.read_bytes() == b"GOOD-PLY"
     assert m.read_text() == '{"psnr_heldout_db": 31.0}'
-    assert json.loads((tmp_path / "metrics_train_base_refused.json").read_text())["psnr_heldout_db"] == 5.0
+    ref = json.loads((tmp_path / "metrics_train_base_refused.json").read_text())
+    assert ref["psnr_heldout_db"] == 5.0
+    assert ref["refused"] is True and "PSNR" in ref["refused_reason"]   # T59 pure addition
     # non-vacuous: no tmp litter and the prior ply is untouched
     assert not list(tmp_path.glob("*.tmp")) and out.read_bytes() == b"GOOD-PLY"
 
@@ -140,3 +142,36 @@ def test_success_publishes_and_clears_stale_refused(tmp_path):
     assert m.read_text() == json.dumps({"psnr_heldout_db": 30.0}, indent=2)
     assert not (tmp_path / "metrics_train_base_refused.json").exists()
     assert not list(tmp_path.glob("*.tmp"))
+
+
+def _main_tree():
+    return ast.parse(textwrap.dedent(inspect.getsource(tb.main))).body[0]
+
+
+def _is_geo_sub(v):
+    return (isinstance(v, ast.Subscript) and isinstance(v.value, ast.Name)
+            and v.value.id == "_geo")
+
+
+def test_main_finalize_gates_the_same_arrays_it_writes():
+    """T59 (R61 MINOR-1, M14/M15): main() cannot run in tests, so pin structurally that the
+    gated `geometry` IS the dict `_geo` and the writer reads every array from `_geo[...]`."""
+    tree = _main_tree()
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
+    fin = [c for c in calls if _fname(c) == "finalize_train_base"]
+    assert len(fin) == 1
+    geo = {k.arg: k.value for k in fin[0].keywords}.get("geometry")
+    assert isinstance(geo, ast.Name) and geo.id == "_geo", ast.dump(geo) if geo else geo
+    owner = _owners(tree)
+    writers = [c for c in calls if _fname(c) == "write_standard_3dgs_ply"]
+    assert len(writers) == 1 and owner[id(writers[0])] == "_write_ply"
+    arrays = {k.arg: k.value for k in writers[0].keywords}
+    assert set(arrays) == {"xyz", "sh0", "shN", "opacity", "scales", "quats"}
+    bad = [k for k, v in arrays.items() if not _is_geo_sub(v)]
+    assert bad == [], f"writer array kwargs not read from _geo[...]: {bad}"
+    assert [a.id for a in writers[0].args if isinstance(a, ast.Name)] == ["path"] \
+        and len(writers[0].args) == 1, "only `path` may be positional (arrays must be kwargs)"
+    # _geo itself is built from the trained params, and nothing re-binds it
+    assigns = [n for n in ast.walk(tree) if isinstance(n, ast.Assign)
+               and any(isinstance(t, ast.Name) and t.id == "_geo" for t in n.targets)]
+    assert len(assigns) == 1 and isinstance(assigns[0].value, ast.DictComp)
