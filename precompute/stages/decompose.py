@@ -53,6 +53,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from precompute.core import colmap_io, normals as normals_mod, ply_io, sh_env
+from precompute.core.cli_types import finite_float_flag
 from precompute.stages.export import shortest_axis_normals
 from precompute.vendor.gigs.pbr_math import envBRDF_approx, saturate_dot
 
@@ -347,6 +348,20 @@ def enforce_rerender_budget(psnr, psnr_finite, tb_psnr, min_psnr_drop, tb_metric
         raise SystemExit(
             "[decompose] FATAL: held-out re-render PSNR is not finite — cannot verify "
             "the re-render budget")
+    if (isinstance(tb_psnr, bool) or not isinstance(tb_psnr, (int, float))
+            or not math.isfinite(tb_psnr)):
+        raise SystemExit(
+            f"[decompose] FATAL: train_base baseline PSNR {tb_psnr!r} is not a finite number "
+            "— cannot verify the re-render budget; refusing to pass a gate that did not run")
+    if (isinstance(min_psnr_drop, bool) or not isinstance(min_psnr_drop, (int, float))
+            or not math.isfinite(min_psnr_drop)):
+        raise SystemExit(
+            f"[decompose] FATAL: --min-psnr-drop {min_psnr_drop!r} is not finite — a NaN "
+            "budget would silently pass every PSNR; refusing")
+    if not math.isfinite(psnr):
+        raise SystemExit(
+            "[decompose] FATAL: held-out re-render PSNR is not finite — cannot verify "
+            "the re-render budget")
     budget = tb_psnr - min_psnr_drop
     if psnr < budget:
         raise SystemExit(
@@ -381,6 +396,18 @@ def enforce_sign_consistency(metrics):
         return
     max_opp = si.get("max_opposition")
     max_deg = si.get("max_degenerate_mean")
+
+    def _need_finite(name, value, flag=None):
+        # NaN/Inf/bool/non-number makes `x > t` / `x < t` False -> the gate would PASS.
+        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))
+                                  or not math.isfinite(value)):
+            raise SystemExit(
+                f"[decompose] FATAL: normal-sign gate input {name}={value!r} is not a finite "
+                f"number{f' (--{flag})' if flag else ''} — cannot verify; refusing to pass a "
+                "gate that could not run")
+
+    _need_finite("max_opposition", max_opp, "max-sign-opposition")
+    _need_finite("max_degenerate_mean", max_deg, "max-degenerate-mean")
     if max_opp is not None:
         # fail-closed: the DOMAIN pass must actually have certified enough of the cloud.
         dom = si.get("opposition_domain", {})
@@ -388,6 +415,8 @@ def enforce_sign_consistency(metrics):
         if scale == "adaptive":
             min_cov = si.get("min_domain_coverage_frac")
             cov = dom.get("coverage_frac")
+            _need_finite("min_domain_coverage_frac (coverage floor)", min_cov)
+            _need_finite("opposition_domain.coverage_frac (coverage)", cov)
             if min_cov is not None and cov is not None and cov < min_cov:
                 raise SystemExit(
                     f"[decompose] FATAL: the per-point adaptive domain-scale sign-opposition "
@@ -401,6 +430,8 @@ def enforce_sign_consistency(metrics):
             min_nb = si.get("min_domain_neighbors")
             mean_nb = dom.get("mean_neighbors")
             n_qwn = dom.get("n_query_with_neighbors")
+            _need_finite("opposition_domain.mean_neighbors", mean_nb)
+            _need_finite("opposition_domain.n_query_with_neighbors", n_qwn)
             undersampled = ((n_qwn is not None and n_qwn <= 0) or
                             (min_nb is not None and mean_nb is not None and mean_nb < min_nb))
             if undersampled:
@@ -413,6 +444,7 @@ def enforce_sign_consistency(metrics):
                     "gate that could not verify the domain scale.")
         for key, label in (("opposition_8nn", "8-NN"), ("opposition_domain", "domain")):
             frac = si.get(key, {}).get("frac_opposed")
+            _need_finite(f"{key}.frac_opposed (sign-opposition)", frac)
             if frac is not None and frac > max_opp:
                 raise SystemExit(
                     f"[decompose] FATAL: {label} sign-opposition {frac:.2%} > gate "
@@ -421,6 +453,7 @@ def enforce_sign_consistency(metrics):
                     "under max(dot(N,L),0). Raise --max-sign-opposition only for experiments.")
     if max_deg is not None:
         deg = si.get("degenerate_mean_frac")
+        _need_finite("degenerate_mean_frac (degenerate)", deg)
         if deg is not None and deg > max_deg:
             raise SystemExit(
                 f"[decompose] FATAL: sign-aware degenerate-mean fraction {deg:.2%} > gate "
@@ -496,7 +529,16 @@ def read_verified_baseline_psnr(tb_metrics_path, n_gaussians_loaded):
             f"metrics_train_base.json n_gaussians={tb_n} but the loaded train_base.ply "
             f"has {int(n_gaussians_loaded)} Gaussians; the baseline is untrustworthy "
             "(48k-clobber class) — refusing to gate against it")
-    return tb.get("psnr_heldout_db")
+    tb_psnr = tb.get("psnr_heldout_db")
+    if tb_psnr is None:
+        return None
+    if isinstance(tb_psnr, bool) or not isinstance(tb_psnr, (int, float)) \
+            or not math.isfinite(tb_psnr):
+        raise SystemExit(
+            f"[decompose] FATAL: train_base baseline metrics psnr_heldout_db={tb_psnr!r} is "
+            "not a finite number — cannot verify the re-render budget; refusing to gate "
+            "against it")
+    return tb_psnr
 
 
 def budget_ok(psnr, psnr_finite, tb_psnr, min_psnr_drop):
@@ -664,7 +706,7 @@ def main():
     ap.add_argument("--normal-lr", type=float, default=0.005)
     ap.add_argument("--rough-lr", type=float, default=0.01)
     ap.add_argument("--env-lr", type=float, default=0.01)
-    ap.add_argument("--min-psnr-drop", type=float, default=DEFAULT_MIN_PSNR_DROP,
+    ap.add_argument("--min-psnr-drop", type=finite_float_flag("--min-psnr-drop"), default=DEFAULT_MIN_PSNR_DROP,
                     help="held-out re-render budget (CLAUDE.md invariant #8): FAIL if "
                          f"decompose PSNR < train_base PSNR - this (dB). DEFAULT "
                          f"{DEFAULT_MIN_PSNR_DROP}, gate ALWAYS ON in the shipped stage; "
@@ -718,7 +760,7 @@ def main():
     ap.add_argument("--sign-voxel-passes", dest="sign_voxel_passes", type=int, default=2,
                     help="coarse-voxel sign field: number of 26-voxel-neighbour consensus passes to "
                          "propagate the majority into confident-empty voxels (default 2; no MST/BFS).")
-    ap.add_argument("--sign-opposition-radius", dest="sign_opposition_radius", type=float, default=None,
+    ap.add_argument("--sign-opposition-radius", dest="sign_opposition_radius", type=finite_float_flag("--sign-opposition-radius"), default=None,
                     help="ABSOLUTE world-unit radius for the DOMAIN-scale sign-opposition "
                          "metric/gate — EXPERIMENTS ONLY. DEFAULT (omit) = PER-POINT ADAPTIVE: "
                          f"{DOMAIN_RADIUS_SPACING_MULT}x EACH point's own k-th-NN spacing, so every "
@@ -731,24 +773,24 @@ def main():
                     help="subsample size for the domain-scale opposition metric (bounds cost on "
                          "multi-M-Gaussian clouds; default 200000).")
     ap.add_argument("--sign-opposition-min-neighbors", dest="sign_opposition_min_neighbors",
-                    type=float, default=4.0,
+                    type=finite_float_flag("--sign-opposition-min-neighbors"), default=4.0,
                     help="the per-point coverage threshold: a query point is 'adequately sampled' "
                          "only if it captured at least this many DISTINCT-position neighbours within "
                          "its adaptive radius (default 4.0). Feeds the coverage-fraction fail-closed "
                          "floor (--sign-opposition-min-coverage).")
     ap.add_argument("--sign-opposition-min-coverage", dest="sign_opposition_min_coverage",
-                    type=float, default=0.9,
+                    type=finite_float_flag("--sign-opposition-min-coverage"), default=0.9,
                     help="fail-closed COVERAGE floor (default 0.9 = 90%%): FAIL if fewer than this "
                          "FRACTION of query points were adequately sampled at their own domain scale "
                          "(>= --sign-opposition-min-neighbors distinct neighbours). A whole-cloud "
                          "AVERAGE neighbour count must NOT be the guard — the dense majority satisfies "
                          "it while the sparse minority goes unmeasured; a per-point coverage fraction "
                          "fails closed when too little of the cloud could be certified.")
-    ap.add_argument("--max-sign-opposition", dest="max_sign_opposition", type=float, default=0.05,
+    ap.add_argument("--max-sign-opposition", dest="max_sign_opposition", type=finite_float_flag("--max-sign-opposition"), default=0.05,
                     help="fail-closed gate: FAIL if 8-NN OR domain-scale sign-opposition fraction "
                          "of the SHIPPED normals exceeds this (default 0.05 = 5%%, the task gate). "
                          "Pass a large value (e.g. 1.0) to ~disable for experiments.")
-    ap.add_argument("--max-degenerate-mean", dest="max_degenerate_mean", type=float, default=0.005,
+    ap.add_argument("--max-degenerate-mean", dest="max_degenerate_mean", type=finite_float_flag("--max-degenerate-mean"), default=0.005,
                     help="fail-closed gate: FAIL if the sign-aware degenerate-mean fraction "
                          "(near-cancellation) of the shipped normals exceeds this (default 0.005).")
     ap.add_argument("--gpu", type=int, default=0)

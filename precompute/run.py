@@ -32,7 +32,7 @@ run.py sets sane defaults if unset.
 """
 from __future__ import annotations
 
-import argparse, json, os, subprocess, sys, time
+import argparse, json, math, os, subprocess, sys, time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RAW = os.path.join(REPO, "assets", "raw")
@@ -173,6 +173,18 @@ def run_asset(name, stages, gpu, extra_by_stage, built_root):
     return True
 
 
+def _finite_min_psnr_drop(s):
+    # same idea as precompute/core/cli_types.finite_float_flag (not imported: run.py is a
+    # standalone script); reject BEFORE earlier stages burn GPU time and decompose refuses.
+    try:
+        v = float(s)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"--min-psnr-drop must be a finite number, got {s!r}")
+    if not math.isfinite(v):
+        raise argparse.ArgumentTypeError(f"--min-psnr-drop must be finite, got {s!r}")
+    return v
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--asset", help="asset name under assets/raw/")
@@ -195,7 +207,7 @@ def main():
                     help="decompose: stage-1 (normal) iters; stage-2 (material) is the rest.")
     ap.add_argument("--iterations", type=int,
                     help="decompose: total optimization iterations.")
-    ap.add_argument("--min-psnr-drop", type=float,
+    ap.add_argument("--min-psnr-drop", type=_finite_min_psnr_drop,
                     help="decompose: held-out re-render gate (FAIL if PSNR < train_base "
                          "PSNR - this). Omitting it leaves decompose's default gate ON "
                          "(1.5 dB, invariant #8); pass a large value to effectively disable.")
