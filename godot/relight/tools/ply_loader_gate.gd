@@ -31,14 +31,14 @@ const FLOAT_COLS := [
 const N := 3
 
 # cols: Array of [name, type]. Writes N rows; float-typed cols get a distinct value, double 8B, uchar 1B.
-func _make(path: String, version: int, cols: Array) -> void:
-	var h := "ply\nformat binary_little_endian 1.0\ncomment splat_relight_schema %d\nelement vertex %d\n" % [version, N]
+func _make(path: String, version: int, cols: Array, n: int = N) -> void:
+	var h := "ply\nformat binary_little_endian 1.0\ncomment splat_relight_schema %d\nelement vertex %d\n" % [version, n]
 	for c in cols:
 		h += "property %s %s\n" % [c[1], c[0]]
 	h += "end_header\n"
 	var b := PackedByteArray()
 	b.append_array(h.to_ascii_buffer())
-	for i in N:
+	for i in n:
 		for c in cols:
 			var t: String = c[1]
 			var v := 0.25 * float(i + 1)
@@ -120,13 +120,14 @@ func _body(problems: Array[String], logger: _Logger) -> void:
 	# (1) wrong declared types
 	for col in ["albedo_r", "x", "trans", "opacity"]:
 		_make(p, 2, _cols({"emission": emis, "retype": {col: "double"}}))
-		_expect_refusal("double " + col, p, col, logger, problems)
+		# quoted needle: a bare "x" matches "expected" in any type-error text (vacuous)
+		_expect_refusal("double " + col, p, "'%s'" % col, logger, problems)
 	_make(p, 2, _cols({"emission": emis, "retype": {"albedo_g": "uchar"}}))
-	_expect_refusal("uchar albedo_g", p, "albedo_g", logger, problems)
+	_expect_refusal("uchar albedo_g", p, "'albedo_g'", logger, problems)
 	_make(p, 2, _cols({"emission": emis, "retype": {"emission_g": "double"}}))
-	_expect_refusal("double emission_g", p, "emission_g", logger, problems)
+	_expect_refusal("double emission_g", p, "'emission_g'", logger, problems)
 	_make(p, 2, _cols({"emission": emis, "retype": {"label": "float"}}))
-	_expect_refusal("float label", p, "label", logger, problems)
+	_expect_refusal("float label", p, "'label'", logger, problems)
 
 	# (2) missing label
 	_make(p, 2, _cols({"emission": emis, "skip": ["label"]}))
@@ -143,3 +144,10 @@ func _body(problems: Array[String], logger: _Logger) -> void:
 				missing = e
 				break
 		_expect_refusal("partial emission " + str(keep), p, missing, logger, problems)
+
+	# (4) zero-vertex file: its own clear refusal, not the generic size-mismatch text
+	_make(p, 2, _cols({"emission": emis}), 0)
+	_expect_refusal("0-vertex file", p, "0 vertices", logger, problems)
+
+	# leave no scratch file behind in user:// (accumulates one per run otherwise)
+	DirAccess.remove_absolute(p)

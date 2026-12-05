@@ -1734,5 +1734,8 @@ func _finish(ok: bool) -> void:
 		DirAccess.remove_absolute(p)
 	for p in [TINY_A, TINY_B, TINY_C]:
 		DirAccess.remove_absolute(p)
+	# splat_studio.gd `_rebuild` writes its scratch autosave under this same PID (product code,
+	# one file per process); this smoke is that process, so it owns and removes the file.
+	DirAccess.remove_absolute("user://splat_studio_%d_autosave.json" % _pid)
 	print("SPLAT_STUDIO_RESULT %s" % ("PASS" if ok else "FAIL"))
 	quit(0 if ok else 1)

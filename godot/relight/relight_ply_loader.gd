@@ -88,7 +88,6 @@ static func load(path: String) -> RelightGaussianResource:
 	if label_t != "uchar":
 		push_error("[relight] %s: property 'label' declared '%s', expected 'uchar'" % [path, label_t])
 		return null
-	var has_label := true
 	# v2 emission columns are all-or-none: absent entirely (v1) -> 0; PARTIAL -> refuse.
 	var emission_cols := ["emission_r", "emission_g", "emission_b"]
 	var n_emis := 0
@@ -111,7 +110,10 @@ static func load(path: String) -> RelightGaussianResource:
 	var count := int(vertex.get("count", 0))
 	var stride := int(vertex.get("stride", 0))
 	var data: PackedByteArray = vertex.get("data", PackedByteArray())
-	if count <= 0 or data.size() != count * stride:
+	if count <= 0:
+		push_error("[relight] %s: file has 0 vertices" % path)
+		return null
+	if data.size() != count * stride:
 		push_error("[relight] %s: vertex data size mismatch" % path)
 		return null
 
@@ -135,7 +137,7 @@ static func load(path: String) -> RelightGaussianResource:
 	var o_nz := int(property_map["nz"]["offset"])
 	var o_rough := int(property_map["rough"]["offset"])
 	var o_trans := int(property_map["trans"]["offset"])
-	var o_label := int(property_map["label"]["offset"]) if has_label else -1
+	var o_label := int(property_map["label"]["offset"])
 	var o_er := int(property_map["emission_r"]["offset"]) if has_emission else -1
 	var o_eg := int(property_map["emission_g"]["offset"]) if has_emission else -1
 	var o_eb := int(property_map["emission_b"]["offset"]) if has_emission else -1
@@ -229,7 +231,7 @@ static func load(path: String) -> RelightGaussianResource:
 		emission_rgb[a3 + 0] = er
 		emission_rgb[a3 + 1] = eg
 		emission_rgb[a3 + 2] = eb
-		label_arr[i] = data[base + o_label] if has_label else 0
+		label_arr[i] = data[base + o_label]
 
 		var m := i * MATERIAL_FLOATS
 		attr[m + 0] = ar
