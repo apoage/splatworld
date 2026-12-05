@@ -190,6 +190,10 @@ def _ingest_refusal(name, stages):
     metrics) and this run would consume it (train_base/decompose without a re-ingest), else None."""
     if "ingest" in stages or not any(s in ("train_base", "decompose") for s in stages):
         return None
+    # script mode puts only precompute/ on sys.path; the stage subprocesses get the repo root
+    # via cwd=REPO, this in-process import needs it explicitly (T51 / A3-01).
+    if REPO not in sys.path:
+        sys.path.insert(0, REPO)
     from precompute.stages.ingest import refusal_reason
     why = refusal_reason(os.path.join(RAW, name))
     return f"refusing: [{name}] {why}; re-run with --stages ingest,... after fixing it" if why else None
