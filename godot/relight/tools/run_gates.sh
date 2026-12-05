@@ -3,7 +3,8 @@
 # `SCRIPT ERROR`, a case-insensitive `formatting` engine error (e.g. "String formatting error"), it
 # times out, or its log lacks the success marker (`_RESULT PASS` or `] OK:`; an empty log fails).
 # Env: GODOT_BIN (default ~/godot/godot, explicit never falls through), GODOT_PROJECT_DIR
-#      (default <repo>/godot), GATES="a b" subset (default: the six gates below; no gate named = FAIL),
+#      (default <repo>/godot), GATES="a b" subset (default when UNSET: the six gates below;
+#      GATES="" or whitespace-only names no gate = FAIL rc 1, nothing run),
 #      GATE_TIMEOUT seconds per gate (default 600; rc 124 = FAIL).
 # Log dir is removed on PASS, kept and printed on FAIL.
 # Usage: godot/relight/tools/run_gates.sh      (any cwd)
@@ -11,7 +12,7 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 GODOT_BIN="${GODOT_BIN:-$HOME/godot/godot}"
 PROJ="${GODOT_PROJECT_DIR:-$ROOT/godot}"
-GATES="${GATES:-smoke_test relight_smoke carpet_smoke splat_studio_smoke string_guard_gate ply_loader_gate}"
+GATES="${GATES-smoke_test relight_smoke carpet_smoke splat_studio_smoke string_guard_gate ply_loader_gate}"
 
 if [ ! -d "$PROJ/.godot" ]; then
   echo "run_gates: $PROJ/.godot is missing (project not imported)." >&2

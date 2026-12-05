@@ -88,3 +88,80 @@ def test_pipeline_md_manual_recipe_is_current():
     # refusal mechanism sentence must name the real marker (T27)
     m = re.search(r"refuses a lone `export`.*?harmless\.\)", t)
     assert m and "asset_env_sh.json" in m.group(0), "refusal sentence must mention asset_env_sh.json"
+
+
+# ---- T47 docs truth round 2 (A2-06/07/10/12/14/15/18, R43) ----
+def _flat(rel):
+    return re.sub(r"[\s>]+", " ", _read(rel))
+
+
+def test_pipeline_fresh_clip_recipe_does_not_neutral_a_real_hero():
+    # A2-07: the recipe ran `--neutral` on pxl_131945 (a tracked relightable hero) with no --out-root.
+    t = _flat("docs/pipeline.md")
+    i = t.index("Fresh clip (no raw workspace yet)")
+    block = t[i:t.index("### The full relightable asset", i)]
+    assert "--asset pxl_" not in block, "Fresh-clip recipe commands must use a placeholder name, not a real hero"
+    cmd = next(m.group(0) for m in re.finditer(r"python precompute/run\.py[^`]*", block) if "--neutral" in m.group(0))
+    assert "--out-root" in cmd, "Fresh-clip run.py --neutral example must use --out-root"
+    assert re.search(r"--neutral. on a real built asset REPLACES its .asset\.vply. .{0,40}and deletes", block), \
+        "must say plainly that --neutral on a real built asset REPLACES it and deletes the sidecar"
+
+
+def test_pipeline_train_base_gate_does_not_claim_nan_checks():
+    # A2-06: train_base gates count cap / test views / PSNR finite + floor (check_gates), not "NaN checks".
+    row = next(l for l in _read("docs/pipeline.md").splitlines() if l.startswith("| `train_base` |"))
+    assert "NaN checks" not in row
+    assert "finite" in row and "--max-gaussians" in row
+    src = _read("precompute/stages/train_base.py")
+    assert "math.isfinite(psnr)" in src and "def check_gates" in src
+
+
+def test_run_gates_header_matches_empty_gates_behaviour():
+    # A2-10: header says no gate named = FAIL, so GATES="" must be a FAIL (unset still runs six).
+    src = _read("godot/relight/tools/run_gates.sh")
+    assert "${GATES-" in src and "${GATES:-" not in src
+
+
+def test_precompute_claude_names_second_ply_header_scanner():
+    # A2-12: gaussian_twinkle._ply_header_markers is a second (marker-only) header scan.
+    t = _read("precompute/CLAUDE.md")
+    assert "ONE PLY *header* parser" not in t
+    assert "_ply_header_markers" in t and "gaussian_twinkle" in t
+    assert "def _ply_header_markers" in _read("precompute/tools/gaussian_twinkle.py")
+
+
+def test_godot_claude_lists_ply_loader_gate_and_run_gates():
+    # A2-14
+    t = _read("godot/CLAUDE.md")
+    for need in ("ply_loader_gate.gd", "run_gates.sh"):
+        assert need in t, f"godot/CLAUDE.md must list {need}"
+    assert os.path.exists(os.path.join(REPO, "godot/relight/tools/ply_loader_gate.gd"))
+    assert os.path.exists(os.path.join(REPO, "godot/relight/tools/run_gates.sh"))
+    assert "res://relight/tools/<gate>.gd" in t and "--headless --script" in re.sub(r"\s+", " ", t)
+
+
+def test_run_py_refusal_docstring_does_not_claim_fresh_clone_unaffected():
+    # A2-15: asset_env_sh.json is tracked, so a fresh clone IS refused.
+    doc = run._export_overwrite_refusal.__doc__
+    assert not re.search(r"fresh-clone state\s+\(tracked metrics, no asset\.vply, no sidecar\) are\s+unaffected", doc)
+    assert "fresh clone IS refused" in re.sub(r"\s+", " ", doc)
+
+
+def test_stage_lists_without_label_transmission_are_flagged():
+    # A2-18: `train_base,decompose,export` / `decompose,export` skip label+transmission.
+    r = _flat("README.md")
+    assert re.search(r"skips? `label` and `transmission`", r), "README Quickstart must flag skipped label/transmission"
+    p = _flat("docs/pipeline.md")
+    m = re.search(r"`decompose,export`.{0,600}", p[p.index("The full relightable asset"):])
+    assert m and "skips `label` and `transmission`" in m.group(0) and "drops" in m.group(0), \
+        "pipeline.md M2 `decompose,export` must say label/transmission are skipped and labels are dropped"
+
+
+def test_pipeline_md_has_no_stale_decompose_line_cites():
+    # R43: decompose.py line cites rot on every edit; cite function names (verified present) instead.
+    t = _read("docs/pipeline.md")
+    assert not re.search(r"decompose\.py:\d", t), "decompose.py:<line> cites are stale-prone; use function names"
+    src = _read("precompute/stages/decompose.py")
+    for fn in ("enforce_rerender_budget", "read_verified_baseline_psnr"):
+        assert f"`{fn}`" in t and f"def {fn}(" in src
+    assert '"--max-sign-opposition"' in src and "default=0.05" in src

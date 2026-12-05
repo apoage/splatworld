@@ -7,7 +7,7 @@ scripts; each writes a `metrics.json`. Runs in the `splat-relight` conda env (cu
 |---|---|
 | `core/schema.py` | THE schema contract (`splat_relight_schema`). Field list + version + labels. |
 | `core/ply_io.py` | **The only place that touches PLY vertex BYTES.** Extended + standard-3DGS read/write, and the single COLMAP→Godot conversion (`diag(1,-1,-1)`). |
-| `core/ply_header.py` | The ONE PLY *header* parser, split out stdlib-only (no numpy) so Blender's bundled interpreter can share it — `ply_io` imports it as `_parse_header`. Header only; never the body. |
+| `core/ply_header.py` | The PLY *header* parser used by `ply_io` (imported as `_parse_header`) and `carpet_export_core`; stdlib-only (no numpy) so Blender's bundled interpreter can share it. Header only; never the body. NOT the only header scan: `tools/gaussian_twinkle.py::_ply_header_markers` is a second, marker-only scan (schema comment + property names), and `synthetic/make_plant.py` writes its own tiny PLY. |
 | `core/colmap_io.py` | COLMAP TXT model reader (intrinsics, world→cam poses, SfM points). |
 | `stages/train_base.py` | Vanilla 3DGS via gsplat (`rasterization` + `DefaultStrategy`). |
 | `stages/ingest.py` | Frame extraction + COLMAP SfM (separate `colmap` env). |
@@ -22,7 +22,7 @@ scripts; each writes a `metrics.json`. Runs in the `splat-relight` conda env (cu
 ## Gotchas / rules
 - Run gsplat with `CUDA_HOME=$CONDA_PREFIX TORCH_CUDA_ARCH_LIST=8.6` (JIT compile). Full recipe: `docs/decisions.md`.
 - **albedo = SH degree-0 ONLY.** Never bake higher SH into albedo.
-- Schema change → bump `SCHEMA_VERSION` + update the Godot importer **in the same commit**. Reader/writer lives only in `ply_io.py`.
+- Schema change → bump `SCHEMA_VERSION` + update the Godot importer **in the same commit**. Production reader/writer lives in `ply_io.py` (exceptions: the header scan in `gaussian_twinkle.py` and the synthetic writer in `make_plant.py`, see `core/ply_header.py` row).
 - SOURCE data is read-only: `datasets/` and `/media/lukas/gg/photoscan` — never modify or
   delete. `assets/raw/<name>/` is the ingest WORKSPACE: stages may create derived outputs
   there (frames, COLMAP db/model), but never touch source clips or another asset's dir.

@@ -82,6 +82,7 @@ separate conda env; Godot 4.7 with the Forward+ backend.
 ```bash
 # precompute (in the splat-relight env): raw frames → relightable asset
 python precompute/run.py --asset <name> --stages train_base,decompose,export --gpu 0
+# NB: this skips `label` and `transmission` (blanket-leaf labels, trans=0); use `--stages all` (or `train_base,decompose,label,export,transmission`) for the full asset
 python -m pytest precompute/tests -q
 
 # Godot: interactive relight testing environment (real GPU)

@@ -6,7 +6,7 @@ plugin, plus our relight compute pass (M2+). Requires the Forward+ backend.
 | Path | What |
 |---|---|
 | `addons/gdgs/` | **VENDORED** GDGS @ `be61f8f` (v2.2.0, MIT). Do NOT edit except via diffs logged in `docs/decisions.md`. |
-| `relight/` | Our compute shaders (`.glsl`) + GDScript glue + tools (`smoke_test.gd`, `relight_smoke.gd`, `carpet_smoke.gd`, `splat_studio_smoke.gd`, `string_guard_gate.gd`, `render_*.gd`, `*_perf.gd`). |
+| `relight/` | Our compute shaders (`.glsl`) + GDScript glue + tools (`smoke_test.gd`, `relight_smoke.gd`, `carpet_smoke.gd`, `splat_studio_smoke.gd`, `string_guard_gate.gd`, `ply_loader_gate.gd`, `run_gates.sh`, `render_*.gd`, `*_perf.gd`). |
 | `scenes/` | `single_asset.tscn`, `viewer.tscn` (the carpet is built at runtime by `relight/carpet_loader.gd`). |
 | `gs_assets/` | Local sample / trained `.ply` splats (gitignored). |
 
@@ -27,6 +27,11 @@ plugin, plus our relight compute pass (M2+). Requires the Forward+ backend.
   importer / compute pass to consume albedo/normal/rough/trans/emission).
 - `--headless` uses the dummy renderer (no GPU) → good only for data gates (`smoke_test.gd`).
   Real rendering needs `DISPLAY=:0` (the 3090). Screenshots are eyeball-only, never a gate.
+- Gates (each: exit 0 and no `SCRIPT ERROR` line): `~/godot/godot --path godot --headless --script
+  res://relight/tools/<gate>.gd` for `smoke_test`, `relight_smoke`, `carpet_smoke`, `splat_studio_smoke`,
+  `string_guard_gate`, `ply_loader_gate` (PLY loader refusal gate; success line `[ply_loader_gate] OK: ...`).
+  All six in one command: `godot/relight/tools/run_gates.sh` (any cwd; prints `RUN_GATES_RESULT PASS|FAIL`;
+  `GATES="a b"` subset — `GATES=""` is a FAIL, unset = all six; `GODOT_BIN`, `GATE_TIMEOUT`).
 
 ## Instancing & VRAM (the M4 carpet's whole memory story)
 Placing N instances of one variant costs ~1× the heavy data, not N×. `GaussianSceneRegistry.

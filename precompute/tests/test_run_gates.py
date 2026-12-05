@@ -22,7 +22,10 @@ needs_godot = pytest.mark.skipif(
 
 def _run(env_extra, cwd=None):
     env = dict(os.environ)
-    env.update(env_extra)
+    env.update({k: v for k, v in env_extra.items() if v is not None})
+    for k, v in env_extra.items():
+        if v is None:
+            env.pop(k, None)  # None = ensure UNSET
     return subprocess.run(["bash", str(SCRIPT)], capture_output=True, text=True, env=env, cwd=cwd)
 
 
@@ -169,8 +172,16 @@ def test_no_gates_named_fails(tmp_path):
     assert "nothing ran" in r.stderr
 
 
-def test_default_gate_list_has_six_incl_ply_loader_gate(tmp_path):
+def test_empty_gates_env_fails_nothing_ran(tmp_path):
+    # T47/A2-10: GATES="" is "no gate named" = FAIL (rc 1), not a silent fallback to all six.
     r = _fake(tmp_path, "echo '[x] OK: fine'\n", gates="")
+    assert r.returncode == 1 and _last(r) == "RUN_GATES_RESULT FAIL", r.stdout + r.stderr
+    assert "nothing ran" in r.stderr
+    assert "smoke_test" not in r.stdout
+
+
+def test_default_gate_list_has_six_incl_ply_loader_gate(tmp_path):
+    r = _fake(tmp_path, "echo '[x] OK: fine'\n", gates=None)
     assert r.returncode == 0, r.stdout + r.stderr
     names = [l.split()[0] for l in r.stdout.splitlines()[1:] if l.split() and l.split()[1:2] == ["0"]]
     assert names == ["smoke_test", "relight_smoke", "carpet_smoke", "splat_studio_smoke",

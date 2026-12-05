@@ -70,8 +70,8 @@ def _export_overwrite_refusal(name, stages, built_root):
     decompose mode and deletes it on every neutral export = exact marker), or (b)
     metrics_export.json says decompose_mode: true AND asset.vply exists, or (c) metrics
     is unreadable/corrupt/not a dict AND asset.vply exists (fail CLOSED: cannot prove the
-    asset is neutral). Fresh asset (no asset.vply, no sidecar) and the fresh-clone state
-    (tracked metrics, no asset.vply, no sidecar) are unaffected."""
+    asset is neutral). Fresh asset dir (no asset.vply, no sidecar) is unaffected; a fresh
+    clone IS refused for the hero names (asset_env_sh.json is tracked = marker (a))."""
     if "export" not in stages or _with_decompose(stages):
         return None
     d = os.path.join(built_root, name)
