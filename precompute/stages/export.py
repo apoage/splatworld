@@ -513,47 +513,54 @@ def main():
             "composed COLMAP->Godot transform regression")
 
     # ---- all gates passed: NOW write outputs (asset, env sidecar, metrics) ----
+    # ATOMIC (A2-02): asset + sidecar (or its deletion) + metrics are ALL staged to same-dir
+    # tmps before any real name changes; a failure anywhere up to the commit leaves the prior
+    # set byte-identical. Residual window = the few os.replace syscalls in commit() (see
+    # ply_io.AtomicPublish). Order: asset, sidecar, metrics last.
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
-    ply_io.write_asset_ply(args.out, asset)
+    _removed_sidecar = False
+    with ply_io.AtomicPublish() as pub:
+        pub.stage_with(args.out, lambda t: ply_io.write_asset_ply(t, asset))
 
-    # env-SH sidecar RECONCILIATION: asset.ply and its sidecar must never disagree on
-    # frame. If this run WRITES a sidecar, write it (rotated by the SAME conversion as
-    # the geometry: aligned => full C=M@R_align, else the pure-M sign flip). If it does
-    # NOT (neutral mode: no sidecar), DELETE any pre-existing `<out>_env_sh.json` — else
-    # re-exporting a differently-oriented asset to the canonical assets/built/<name>/
-    # asset.ply would leave a STALE aligned sidecar beside it and the Godot reader
-    # (keyed off <stem>_env_sh.json) would light the new asset from the old frame.
-    canonical_sidecar = os.path.splitext(os.path.abspath(args.out))[0] + "_env_sh.json"
-    if env_sidecar is not None:
-        from precompute.core import sh_env
-        sidecar = {
-            "source": os.path.basename(args.env_sh),
-            "sh_degree": sh_env.SH_DEGREE, "n_coeffs": sh_env.N_SH,
-            "frame": "godot_post_flip",
-        }
-        # FIX: emit the `aligned` key ONLY when alignment was applied, so a --no-align /
-        # no-sparse decompose sidecar stays BYTE-IDENTICAL to the pre-alignment output
-        # (which never carried the key).
-        if R_align is not None:
-            sidecar["aligned"] = True
-        sidecar["note"] = ("ambient SH: runtime ambient_sh(N)=sum c_lm Y_lm(N); diffuse=albedo*ambient_sh(N). "
-                           "Godot ambient reader (follow-up) must use core.sh_env basis/A_l.")
-        sidecar["ambient_sh"] = amb_g.astype(float).tolist()
-        with open(canonical_sidecar, "w") as f:
-            json.dump(sidecar, f, indent=2)
-    elif os.path.exists(canonical_sidecar):
-        os.remove(canonical_sidecar)                # drop a stale sidecar from a prior run
+        # env-SH sidecar RECONCILIATION: asset.ply and its sidecar must never disagree on
+        # frame. If this run WRITES a sidecar, write it (rotated by the SAME conversion as
+        # the geometry: aligned => full C=M@R_align, else the pure-M sign flip). If it does
+        # NOT (neutral mode: no sidecar), DELETE any pre-existing `<out>_env_sh.json` — else
+        # re-exporting a differently-oriented asset to the canonical assets/built/<name>/
+        # asset.ply would leave a STALE aligned sidecar beside it and the Godot reader
+        # (keyed off <stem>_env_sh.json) would light the new asset from the old frame.
+        canonical_sidecar = os.path.splitext(os.path.abspath(args.out))[0] + "_env_sh.json"
+        if env_sidecar is not None:
+            from precompute.core import sh_env
+            sidecar = {
+                "source": os.path.basename(args.env_sh),
+                "sh_degree": sh_env.SH_DEGREE, "n_coeffs": sh_env.N_SH,
+                "frame": "godot_post_flip",
+            }
+            # FIX: emit the `aligned` key ONLY when alignment was applied, so a --no-align /
+            # no-sparse decompose sidecar stays BYTE-IDENTICAL to the pre-alignment output
+            # (which never carried the key).
+            if R_align is not None:
+                sidecar["aligned"] = True
+            sidecar["note"] = ("ambient SH: runtime ambient_sh(N)=sum c_lm Y_lm(N); diffuse=albedo*ambient_sh(N). "
+                               "Godot ambient reader (follow-up) must use core.sh_env basis/A_l.")
+            sidecar["ambient_sh"] = amb_g.astype(float).tolist()
+            pub.stage_bytes(canonical_sidecar, json.dumps(sidecar, indent=2).encode())
+        elif os.path.exists(canonical_sidecar):
+            pub.remove_on_commit(canonical_sidecar)     # drop a stale sidecar from a prior run (after commit)
+            _removed_sidecar = True
+
+        # a prior REFUSED run's metrics_export_refused.json no longer describes reality once we
+        # ship fresh artifacts (mirrors decompose.py); drop it so refuse-then-succeed is clean.
+        _stale = os.path.join(os.path.dirname(os.path.abspath(args.out)), "metrics_export_refused.json")
+        if os.path.exists(_stale):
+            pub.remove_on_commit(_stale)
+        mpath = os.path.join(os.path.dirname(os.path.abspath(args.out)), "metrics_export.json")
+        pub.stage_bytes(mpath, json.dumps(metrics, indent=2).encode())
+        pub.commit()
+    if _removed_sidecar:
         print(f"[export] removed stale env sidecar {os.path.basename(canonical_sidecar)} "
               "(this export writes none)", flush=True)
-
-    # a prior REFUSED run's metrics_export_refused.json no longer describes reality once we
-    # ship fresh artifacts (mirrors decompose.py); drop it so refuse-then-succeed is clean.
-    _stale = os.path.join(os.path.dirname(os.path.abspath(args.out)), "metrics_export_refused.json")
-    if os.path.exists(_stale):
-        os.remove(_stale)
-    mpath = os.path.join(os.path.dirname(os.path.abspath(args.out)), "metrics_export.json")
-    with open(mpath, "w") as f:
-        json.dump(metrics, f, indent=2)
 
     print(f"[export] {n} gaussians -> {args.out}  (schema {schema.SCHEMA_VERSION}"
           f"{', decompose' if decompose_mode else ''})")

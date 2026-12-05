@@ -202,13 +202,17 @@ def main():
     # Rewrite the decompose intermediate preserving all solved columns, appending/replacing
     # ONLY the label column (write_decompose_ply reconstructs the file from these arrays).
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
-    ply_io.write_decompose_ply(
-        out, xyz=g["xyz"], sh0=g["f_dc"], opacity=g["opacity"], scales=g["scale"],
-        quats=g["rot"], albedo=g["albedo"], normal=g["normal"], rough=g["rough"],
-        label=label)
+    # ATOMIC (A2-01): `--in X --out X` rewrites the only decompose.vply, so both files are
+    # staged to same-dir tmps first and replaced only once everything is written -- a failed
+    # write (ENOSPC / ulimit -f / SIGKILL) leaves the prior decompose.vply untouched.
     mpath = os.path.join(os.path.dirname(os.path.abspath(out)), "metrics_label.json")
-    with open(mpath, "w") as f:
-        json.dump(metrics, f, indent=2)
+    with ply_io.AtomicPublish() as pub:
+        pub.stage_with(out, lambda t: ply_io.write_decompose_ply(
+            t, xyz=g["xyz"], sh0=g["f_dc"], opacity=g["opacity"], scales=g["scale"],
+            quats=g["rot"], albedo=g["albedo"], normal=g["normal"], rough=g["rough"],
+            label=label))
+        pub.stage_bytes(mpath, json.dumps(metrics, indent=2).encode())
+        pub.commit()
 
     hist_str = " ".join(f"{k}={v}" for k, v in histogram.items())
     print(f"[label] {n} gaussians -> {out}  ({n_classes} classes: {hist_str}; "

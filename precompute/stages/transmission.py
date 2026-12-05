@@ -183,10 +183,13 @@ def main():
 
     # ---- all gates passed: NOW write outputs (asset, then metrics) ----
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
-    ply_io.write_asset_ply(out, g)
+    # ATOMIC (A2-02): `--in X --out X` rewrites asset.vply in place; stage both files to
+    # same-dir tmps, replace only after everything is written (prior bytes survive a failure).
     mpath = os.path.join(os.path.dirname(os.path.abspath(out)), "metrics_transmission.json")
-    with open(mpath, "w") as f:
-        json.dump(metrics, f, indent=2)
+    with ply_io.AtomicPublish() as pub:
+        pub.stage_with(out, lambda t: ply_io.write_asset_ply(t, g))
+        pub.stage_bytes(mpath, json.dumps(metrics, indent=2).encode())
+        pub.commit()
 
     print(f"[transmission] {n} gaussians -> {out}  (leaf={per_label['leaf']['count']}"
           f"@{args.trans_leaf} grass={per_label['grass']['count']}@{args.trans_grass}; "

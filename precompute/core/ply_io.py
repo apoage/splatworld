@@ -13,7 +13,11 @@ Pure numpy; no third-party PLY lib, so the on-disk header is exactly ours.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
+import os
+import uuid
+
 import numpy as np
 
 from . import schema
@@ -171,6 +175,109 @@ def _schema_version_from_comments(comments) -> int | None:
     return None
 
 
+# --- atomic publish -----------------------------------------------------------
+# Every artifact writer goes through here (A2-01/A2-02): the new bytes land in a tmp file
+# in the SAME directory (same filesystem => os.replace is atomic), are flushed + fsync'd,
+# and only then replace the target. On ANY exception the tmp is removed and the prior
+# target is left byte-identical -- a failed write (ENOSPC, ulimit -f, SIGKILL) can no
+# longer truncate hours of decompose output. A SIGKILL can still strand a `.*.tmp`, but
+# never a damaged target.
+def _tmp_path_for(path) -> str:
+    d, base = os.path.split(os.path.abspath(os.fspath(path)))
+    return os.path.join(d, f".{base}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+
+
+def _remove_quiet(p) -> None:
+    try:
+        os.unlink(p)
+    except FileNotFoundError:
+        pass
+
+
+def _fsync(f) -> None:
+    f.flush()
+    os.fsync(f.fileno())
+
+
+@contextmanager
+def atomic_open(path, mode: str = "wb"):
+    """`with atomic_open(p) as f:` -- write to a same-dir tmp, fsync, os.replace onto `p`
+    when the block exits cleanly; on any exception remove the tmp, re-raise, and leave
+    `p` untouched. Never leaves a tmp behind on success or failure."""
+    tmp = _tmp_path_for(path)
+    try:
+        with open(tmp, mode) as f:
+            yield f
+            _fsync(f)
+        os.replace(tmp, os.fspath(path))
+    except BaseException:
+        _remove_quiet(tmp)
+        raise
+
+
+def atomic_write_bytes(path, data) -> None:
+    with atomic_open(path, "wb") as f:
+        f.write(data)
+
+
+class AtomicPublish:
+    """Multi-file publish: `stage*()` writes EVERY new file to a tmp first (nothing at the
+    real names changes), then `commit()` replaces them in the order staged. A failure at
+    any point before the first replace (incl. any stage*() call) leaves the previous set
+    byte-identical and no tmp behind (use as a context manager; leaving it on an exception
+    aborts). RESIDUAL WINDOW: the replaces are individually atomic but not jointly -- a
+    crash BETWEEN two os.replace calls (a few syscalls, no payload I/O) can leave a new
+    file beside an old one. Stage payload first and metrics last, so metrics never
+    describe an artifact that is not yet there."""
+
+    def __init__(self):
+        self._staged = []      # (tmp, final) in commit order
+        self._removals = []    # paths deleted after all replaces succeeded
+
+    def stage_bytes(self, path, data) -> None:
+        tmp = _tmp_path_for(path)
+        self._staged.append((tmp, os.fspath(path)))      # registered first: abort() cleans a half-write
+        with open(tmp, "wb") as f:
+            f.write(data)
+            _fsync(f)
+
+    def stage_with(self, path, writer) -> None:
+        """writer(tmp_path) must write a complete file at the path it is given (e.g.
+        write_asset_ply). It is only published to `path` at commit()."""
+        tmp = _tmp_path_for(path)
+        self._staged.append((tmp, os.fspath(path)))
+        writer(tmp)
+
+    def remove_on_commit(self, path) -> None:
+        self._removals.append(os.fspath(path))
+
+    def abort(self) -> None:
+        for tmp, _ in self._staged:
+            _remove_quiet(tmp)
+        self._staged.clear()
+        self._removals.clear()
+
+    def commit(self) -> None:
+        try:
+            for tmp, final in self._staged:
+                os.replace(tmp, final)
+        except BaseException:
+            self.abort()
+            raise
+        self._staged.clear()
+        for p in self._removals:
+            _remove_quiet(p)
+        self._removals.clear()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, et, ev, tb):
+        if et is not None:
+            self.abort()
+        return False
+
+
 # --- extended asset: write ----------------------------------------------------
 def write_asset_ply(path: str, g: AssetGaussians) -> None:
     layout = schema.field_layout(g.n_basis)  # [(name, "f4"|"u1"), ...]
@@ -203,7 +310,7 @@ def write_asset_ply(path: str, g: AssetGaussians) -> None:
     for name, t in layout:
         header.append(f"property {_ply_prop_name(t)} {name}")
     header.append("end_header\n")
-    with open(path, "wb") as f:
+    with atomic_open(path) as f:
         f.write(("\n".join(header)).encode("ascii"))
         f.write(out.tobytes(order="C"))
 
@@ -326,7 +433,7 @@ def write_standard_3dgs_ply(path, xyz, sh0, shN, opacity, scales, quats):
 
     header = ["ply", "format binary_little_endian 1.0", f"element vertex {n}"]
     header += [f"property float {nm}" for nm in names] + ["end_header\n"]
-    with open(path, "wb") as f:
+    with atomic_open(path) as f:
         f.write("\n".join(header).encode("ascii"))
         f.write(out.tobytes(order="C"))
 
@@ -396,7 +503,7 @@ def write_decompose_ply(path, xyz, sh0, opacity, scales, quats, albedo, normal, 
     if has_label:
         header += [f"property uchar {_DECOMPOSE_LABEL}"]
     header += ["end_header\n"]
-    with open(path, "wb") as f:
+    with atomic_open(path) as f:
         f.write("\n".join(header).encode("ascii"))
         f.write(out.tobytes(order="C"))
 

@@ -513,7 +513,7 @@ def budget_ok(psnr, psnr_finite, tb_psnr, min_psnr_drop):
 
 def finalize_decompose(*, out, env_out, metrics, gate_psnr, psnr_finite, tb_psnr,
                        min_psnr_drop, tb_metrics_path, xyz, sh0, opacity, scales,
-                       quats, albedo, normal, rough, env_json):
+                       quats, albedo, normal, rough, env_json, publisher=None):
     """Run EVERY fail-closed gate, THEN — only if all pass — write the two CONSUMABLE
     artifacts (decompose.ply + env_sh.json), in ONE tested place.
 
@@ -550,11 +550,22 @@ def finalize_decompose(*, out, env_out, metrics, gate_psnr, psnr_finite, tb_psnr
     enforce_sign_consistency(metrics)
 
     # ---- all gates passed: NOW write the consumable artifacts ----
-    ply_io.write_decompose_ply(
-        out, xyz=xyz, sh0=sh0, opacity=opacity, scales=scales, quats=quats,
-        albedo=albedo, normal=normal, rough=rough)
-    with open(env_out, "w") as f:
-        json.dump(env_json, f, indent=2)
+    # ATOMIC (A2-02): ply + env sidecar are staged to same-dir tmps and replaced together.
+    # With `publisher` (persist_metrics_and_finalize) they are only STAGED here and the caller
+    # stages the metrics and commits the whole triple; without it they commit immediately.
+    own = publisher is None
+    pub = ply_io.AtomicPublish() if own else publisher
+    try:
+        pub.stage_with(out, lambda t: ply_io.write_decompose_ply(
+            t, xyz=xyz, sh0=sh0, opacity=opacity, scales=scales, quats=quats,
+            albedo=albedo, normal=normal, rough=rough))
+        pub.stage_bytes(env_out, json.dumps(env_json, indent=2).encode())
+        if own:
+            pub.commit()
+    except BaseException:
+        if own:
+            pub.abort()
+        raise
 
 
 # refused-run exit code (task 2026-07-16 gate defect #1): a FATAL gate refusal MUST exit
@@ -578,11 +589,12 @@ def persist_metrics_and_finalize(*, metrics, metrics_ok_path, metrics_refused_pa
     Gate defect #1 (fail-open exit): a refusal re-raises SystemExit with an explicit NONZERO
     integer code (GATE_REFUSED_EXIT), preserving the FATAL reason on stdout. Raises SystemExit
     (nonzero) on any gate refusal; returns None on success."""
+    pub = ply_io.AtomicPublish()
     try:
-        finalize_decompose(**finalize_kwargs)
+        finalize_decompose(**finalize_kwargs, publisher=pub)
     except SystemExit as e:
-        with open(metrics_refused_path, "w") as f:
-            json.dump(metrics, f, indent=2)
+        pub.abort()
+        ply_io.atomic_write_bytes(metrics_refused_path, json.dumps(metrics, indent=2).encode())
         if isinstance(e.code, str):
             print(e.code, flush=True)                    # keep the FATAL reason on stdout
             print(e.code, file=sys.stderr, flush=True)   # and mirror to stderr so log
@@ -593,8 +605,17 @@ def persist_metrics_and_finalize(*, metrics, metrics_ok_path, metrics_refused_pa
               "artifacts; NOT clobbered)", flush=True)
         code = e.code if (isinstance(e.code, int) and e.code != 0) else GATE_REFUSED_EXIT
         raise SystemExit(code)
-    with open(metrics_ok_path, "w") as f:
-        json.dump(metrics, f, indent=2)
+    except BaseException:
+        pub.abort()
+        raise
+    # metrics join the same publish (ply + env sidecar + metrics: all staged, then replaced;
+    # a failure before the first replace leaves the prior shipped set byte-identical).
+    try:
+        pub.stage_bytes(metrics_ok_path, json.dumps(metrics, indent=2).encode())
+        pub.commit()
+    except BaseException:
+        pub.abort()
+        raise
     # a prior REFUSED run's metrics no longer describe reality once we ship fresh artifacts;
     # drop the stale refused file so a refuse-then-succeed sequence can't leave a misleading
     # metrics_decompose_refused.json sitting next to the good pairing.
