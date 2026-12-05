@@ -227,7 +227,7 @@ def test_train_base_validation_claim_is_widened_to_the_t55_finite_gate():
     src = _read("precompute/stages/train_base.py")
     assert "finite_geometry_problems(geometry[" in src and "refusing to publish" in src, \
         "train_base.check_gates lost its T55 parameter gate: the widened doc claim is false"
-    assert 'for key in ("opacity", "sh")' in src
+    assert 'for key in ("opacity", "sh0", "shN")' in src  # T60: sh0/shN gated directly
     t = _flat("CLAUDE.md")
     p = _flat("precompute/CLAUDE.md")
     pl = next(l for l in _read("docs/pipeline.md").splitlines() if l.startswith("| `train_base` |"))
@@ -378,7 +378,7 @@ def test_version_and_changelog_agree_and_unreleased_is_empty():
     # R64 MINOR-2: pinned to the 0.34.0 SECTION whatever VERSION is now; every ticket + its sha.
     sec = c.split("## [0.34.0]")[1].split("\n## [")[0]
     for t in ("T45", "T45b", "T45c", "T45d", "T46", "T46b", "T47", "T53", "T49", "T50", "T20", "T55", "T18b",
-              "T23", "T51", "T56", "T57", "T58"):
+              "T23", "T51", "T56", "T57", "T58", "T59", "T60"):
         assert re.search(rf"^- \*\*[^*]*\b{t}\b", sec, re.M), t  # a bullet, not a header mention
     shas = re.findall(r"\b(T\d+[a-z]?) `([0-9a-f]{7})`", sec)
     assert len(shas) >= 15, shas

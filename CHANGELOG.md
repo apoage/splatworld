@@ -21,6 +21,8 @@ and docs-truth work; no GDGS plugin diffs, no schema change, no new runtime feat
 - **T56 `814817d`:** `run.py` resolves `--out-root` and `--video` to absolute paths once (caller's cwd), so the lone-`export` overwrite guard and the stage children (cwd = repo root) inspect the same directory from any cwd; fixes a guard bypass from a foreign cwd (A4-01).
 - **T57:** release hygiene — `gate-matrix.md` no longer cites the untracked `orch/` hand-back (T38 evidence table inlined), `precompute/CLAUDE.md` states modules run via `python -m precompute.stages.X` / `precompute.tools.X`; pinned by `test_docs_truth.py`.
 - **T58:** review residue (tests/docs/help only) — `--all-assets` foreign-cwd child-argv test, true-reproducer vs pin test naming, whitespace-only `--out-root` rejected, orch-cite scan holes closed, full-entry ticket coverage, behaviour-derived `-m` sentence pin, exact `ModuleNotFoundError` text.
+- **T59 `c15f792`:** `train_base` AST pin that the gated `geometry` is the very `_geo` dict the writer reads; every `train_base` refusal's `metrics_train_base_refused.json` gains `refused: true` + `refused_reason`.
+- **T60:** `train_base` finite gate checks `sh0`/`shN` directly (the derived `sh` concat is gone: ~475 MB less peak RSS, zero-row arrays cannot hit a reshape error; reason now names `sh0`/`shN`); AST pin tightened (DictComp value, key/name pairs, writer kwarg→key map, single non-shadowed `_geo`).
 
 ### Changed
 - `--out-root` and `--video`: a relative path now resolves against the CALLER's cwd (T56). Before 0.34.0 the stage children resolved it against the repo root, so a relative path from outside the repo root meant a different directory. Stated in `run.py --help` and `docs/pipeline.md`.

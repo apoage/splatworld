@@ -23,7 +23,6 @@ def clean_geometry(n=N):
          "opacity": rng.randn(n).astype(np.float32),
          "sh0": rng.rand(n, 1, 3).astype(np.float32),
          "shN": rng.rand(n, 3, 3).astype(np.float32)}
-    g["sh"] = np.concatenate([g["sh0"].reshape(n, -1), g["shN"].reshape(n, -1)], 1)
     return g
 
 
@@ -82,8 +81,11 @@ def test_a3_probe_xyz_nan_scale_inf_opacity_nan(tmp_path, capsys):
     ("rot", (6, 0), np.nan, "rot: 1 non-finite"),
     ("opacity", (7,), np.nan, "opacity: 1 non-finite"),
     ("opacity", (7,), -np.inf, "opacity: 1 non-finite"),
-    ("sh", (8, 2), np.nan, "sh: 1 non-finite"),
-    ("sh", (8, 11), np.inf, "sh: 1 non-finite"),
+    # T60: sh0/shN are gated directly (no derived concat); the reason names the real field
+    ("sh0", (8, 0, 2), np.nan, "sh0: 1 non-finite"),
+    ("sh0", (8, 0, 1), np.inf, "sh0: 1 non-finite"),
+    ("shN", (8, 2, 2), np.nan, "shN: 1 non-finite"),
+    ("shN", (8, 0, 0), -np.inf, "shN: 1 non-finite"),
 ])
 def test_each_field_refused(tmp_path, capsys, field, idx, val, needle):
     g = clean_geometry()
@@ -122,3 +124,15 @@ def test_valid_publishes_and_is_deterministic(tmp_path):
     assert d1 == d2
     # md5 of the same fixture published by main 9ceeb69 (pre-gate code path): valid runs unchanged
     assert d1 == ("3880fe5eb6cc7ce93c281e2e50b2ba7d", "d47de6dd911fff95d130bbc2d039b0a4")
+
+
+def test_empty_sh_arrays_do_not_crash_the_gate():
+    """T60 (R61 NIT-4): the finite gate has no reshape(n_final, -1); zero-row sh0/shN must not
+    raise ValueError (a reshape(0, -1) would), and shN with zero width (sh_degree 0) is fine."""
+    g = clean_geometry(0)
+    g["shN"] = np.zeros((0, 0, 3), np.float32)
+    kw = {**KW, "n_final": 0}
+    with pytest.raises(SystemExit, match="produced 0 gaussians"):
+        tb.check_gates(geometry=g, **kw)
+    # finite-gate path itself on zero-row arrays: reached with n_final > 0 but empty arrays
+    tb.check_gates(geometry=g, **KW)

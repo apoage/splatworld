@@ -129,9 +129,11 @@ def check_gates(*, n_final, psnr, n_test, n_imgs, min_psnr, max_gaussians, test_
             f"[train_base] FATAL: held-out PSNR {psnr:.2f} dB < --min-psnr "
             f"{min_psnr} dB (training did not converge / bad inputs)")
     # T55: never publish non-finite / zero-norm params (export would refuse hours later).
-    # `geometry` = the exact arrays about to be written: xyz, scale, rot, opacity, sh.
+    # `geometry` = the exact arrays about to be written: xyz, scale, rot, opacity, sh0, shN.
+    # sh0/shN are gated directly (T60): no derived concat copy, and no reshape(n_final, -1) so
+    # zero-row arrays cannot raise (arr.size guard; reshape uses the array's own shape[0]).
     problems = finite_geometry_problems(geometry["xyz"], geometry["scale"], geometry["rot"])
-    for key in ("opacity", "sh"):
+    for key in ("opacity", "sh0", "shN"):
         arr = np.asarray(geometry[key])
         if arr.size:
             bad = ~np.isfinite(arr.reshape(arr.shape[0], -1)).all(axis=1)
@@ -378,8 +380,6 @@ def main():
         _geo = {k: params[n].detach().cpu().numpy() for k, n in (
             ("xyz", "means"), ("sh0", "sh0"), ("shN", "shN"), ("opacity", "opacities"),
             ("scale", "scales"), ("rot", "quats"))}
-    _geo["sh"] = np.concatenate([_geo["sh0"].reshape(n_final, -1),
-                                 _geo["shN"].reshape(n_final, -1)], 1)
 
     def _write_ply(path):
         ply_io.write_standard_3dgs_ply(

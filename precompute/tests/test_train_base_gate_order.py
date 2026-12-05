@@ -13,7 +13,7 @@ import precompute.stages.train_base as tb
 KW = dict(n_final=10, psnr=30.0, n_test=2, n_imgs=16, min_psnr=15.0,
           max_gaussians=None, test_every=8, geometry={
     "xyz": np.zeros((10, 3)), "scale": np.zeros((10, 3)),
-    "rot": np.tile([1.0, 0, 0, 0], (10, 1)), "opacity": np.zeros(10), "sh": np.zeros((10, 12))})
+    "rot": np.tile([1.0, 0, 0, 0], (10, 1)), "opacity": np.zeros(10), "sh0": np.zeros((10, 1, 3)), "shN": np.zeros((10, 3, 3))})
 
 
 def _w(data):
@@ -171,7 +171,56 @@ def test_main_finalize_gates_the_same_arrays_it_writes():
     assert bad == [], f"writer array kwargs not read from _geo[...]: {bad}"
     assert [a.id for a in writers[0].args if isinstance(a, ast.Name)] == ["path"] \
         and len(writers[0].args) == 1, "only `path` may be positional (arrays must be kwargs)"
-    # _geo itself is built from the trained params, and nothing re-binds it
+    # T60 (R66 MINOR-2/NIT-3): _geo is bound exactly once in main() by ANY binding form, and
+    # never (re)bound/shadowed in _write_ply
+    def binds_geo(root):
+        n = 0
+        for x in ast.walk(root):
+            tg = []
+            if isinstance(x, ast.Assign):
+                tg = x.targets
+            elif isinstance(x, (ast.AnnAssign, ast.AugAssign, ast.For, ast.comprehension)):
+                tg = [x.target]
+            elif isinstance(x, ast.NamedExpr):
+                tg = [x.target]
+            elif isinstance(x, (ast.With, ast.AsyncWith)):
+                tg = [i.optional_vars for i in x.items if i.optional_vars]
+            elif isinstance(x, (ast.FunctionDef, ast.Lambda)):
+                a = x.args
+                n += sum(p.arg == "_geo" for p in a.args + a.kwonlyargs + a.posonlyargs)
+            for t in tg:
+                n += sum(isinstance(y, ast.Name) and y.id == "_geo" for y in ast.walk(t))
+        return n
+    wfn = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_write_ply"][0]
+    assert binds_geo(wfn) == 0, "_write_ply rebinds/shadows _geo"
+    assert binds_geo(tree) == 1, "_geo must be bound exactly once in main()"
     assigns = [n for n in ast.walk(tree) if isinstance(n, ast.Assign)
                and any(isinstance(t, ast.Name) and t.id == "_geo" for t in n.targets)]
     assert len(assigns) == 1 and isinstance(assigns[0].value, ast.DictComp)
+    # no derived/mutated entry: nothing assigns into _geo[...] (the old `_geo["sh"]` concat)
+    sub_w = [n for n in ast.walk(tree) if isinstance(n, (ast.Assign, ast.AugAssign, ast.AnnAssign))
+             and any(_is_geo_sub(t) for t in (n.targets if isinstance(n, ast.Assign) else [n.target]))]
+    assert sub_w == [], "_geo[...] must not be written after construction"
+    # DictComp value is exactly params[n].detach().cpu().numpy(), over the pinned key/name pairs
+    dc = assigns[0].value
+    assert ast.dump(dc.value) == ast.dump(ast.parse("params[n].detach().cpu().numpy()", mode="eval").body)
+    assert len(dc.generators) == 1 and not dc.generators[0].ifs
+    g0 = dc.generators[0]
+    assert ast.dump(g0.target) == ast.dump(ast.parse("(k, n)", mode="eval").body.__class__(
+        elts=[ast.Name("k", ast.Store()), ast.Name("n", ast.Store())], ctx=ast.Store()))
+    assert isinstance(dc.key, ast.Name) and dc.key.id == "k"
+    pairs = [tuple(e.value for e in t.elts) for t in g0.iter.elts]
+    assert pairs == [("xyz", "means"), ("sh0", "sh0"), ("shN", "shN"), ("opacity", "opacities"),
+                     ("scale", "scales"), ("rot", "quats")], pairs
+    # every writer kwarg reads the key of its own name (xyz<-"xyz", scales<-"scale", quats<-"rot")
+    kwkey = {"xyz": "xyz", "sh0": "sh0", "shN": "shN", "opacity": "opacity",
+             "scales": "scale", "quats": "rot"}
+    for k, v in arrays.items():
+        assert _is_geo_sub(v) and isinstance(v.slice, ast.Constant) and v.slice.value == kwkey[k], \
+            f"writer kwarg {k} must read _geo[{kwkey[k]!r}]"
+    # gate and writer cover the same key set: the gate reads xyz/scale/rot/opacity/sh0/shN
+    gate_src = inspect.getsource(tb.check_gates)
+    for key in ('geometry["xyz"]', 'geometry["scale"]', 'geometry["rot"]'):
+        assert key in gate_src
+    assert 'for key in ("opacity", "sh0", "shN")' in gate_src
+    assert {p[0] for p in pairs} == {"xyz", "scale", "rot", "opacity", "sh0", "shN"}
