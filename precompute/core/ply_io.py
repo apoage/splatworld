@@ -185,7 +185,7 @@ def _schema_version_from_comments(comments) -> int | None:
 # exception (incl. SIGTERM -> SystemExit, see _sigterm_guard) the tmp is removed and the
 # prior target is left byte-identical. A SIGKILL can still strand a `.*.tmp`, never a
 # damaged target; the next write to the same target reaps tmps of DEAD pids (reap_stale_tmps).
-_TMP_RE = re.compile(r"^\.(?P<base>.+)\.(?P<pid>\d+)\.[0-9a-f]{8}\.tmp$")
+_TMP_RE = re.compile(r"^\.(?P<base>.+)\.(?P<pid>[0-9]{1,7})\.[0-9a-f]{8}\.tmp$")
 _STAGING: set = set()       # abs paths of AtomicPublish tmps: atomic_open writes them in place
 _SYNCED: set = set()        # staged tmps already fsync'd by atomic_open
 
@@ -197,8 +197,8 @@ def _pid_dead(pid: int) -> bool:
         os.kill(pid, 0)
     except ProcessLookupError:          # ESRCH
         return True
-    except OSError:                     # EPERM etc: exists (or unknown) -> never touch
-        return False
+    except (OSError, OverflowError, ValueError):   # EPERM / out-of-range pid: exists or
+        return False                                # unknown -> never touch
     return False
 
 
@@ -260,38 +260,60 @@ def _replace(tmp, final) -> None:
     _fsync_dir(final)
 
 
+class Terminated(SystemExit):
+    """Raised by the SIGTERM guard (exit code 128+signum, i.e. 143). A distinct SystemExit
+    subclass so callers that treat a plain SystemExit as a gate refusal can tell a
+    TERMINATION apart and re-raise it untouched."""
+
+
 class _sigterm_guard:
-    """While active, SIGTERM raises SystemExit(143) so the normal cleanup (`except
-    BaseException`) removes the tmp. Installed only from the main thread and only over the
-    default handler (never overrides a caller's own); nestable; restored on release."""
-    _depth = 0
+    """While active, SIGTERM raises Terminated(143) so the normal cleanup (`except
+    BaseException`) removes the tmp. Installed only by the main thread and only over the
+    default handler (never overrides a caller's own, incl. SIG_IGN); nestable; restored on
+    release. Only MAIN-thread holds install/restore the handler (counted separately), so a
+    worker thread's acquire/release interleaved with the main thread's can never leave the
+    handler installed (a worker can't call signal.signal). Bookkeeping is under a lock."""
+    _lock = threading.RLock()   # re-entrant: defence in depth (a GC-run finalizer on the
+                                # same thread must never self-deadlock here)
+    _main_depth = 0
     _prev = None
+    _pending = False            # a SIGTERM was swallowed inside AtomicPublish.__del__
 
     @classmethod
-    def acquire(cls):
-        if cls._depth == 0:
-            cls._prev = None
-            if threading.current_thread() is threading.main_thread():
+    def acquire(cls) -> bool:
+        """Returns a token (True = a main-thread hold) to pass back to release()."""
+        if threading.current_thread() is not threading.main_thread():
+            return False
+        if cls._pending:
+            cls._pending = False
+            raise Terminated(128 + signal.SIGTERM)
+        with cls._lock:
+            if cls._main_depth == 0:
+                cls._prev = None
                 try:
                     if signal.getsignal(signal.SIGTERM) == signal.SIG_DFL:
                         cls._prev = signal.signal(signal.SIGTERM, cls._handler)
                 except (ValueError, OSError):
                     cls._prev = None
-        cls._depth += 1
+            cls._main_depth += 1
+        return True
 
     @classmethod
-    def release(cls):
-        cls._depth = max(0, cls._depth - 1)
-        if cls._depth == 0 and cls._prev is not None:
-            try:
-                signal.signal(signal.SIGTERM, cls._prev)
-            except (ValueError, OSError):
-                pass
-            cls._prev = None
+    def release(cls, token: bool = True) -> None:
+        if not token:
+            return
+        with cls._lock:
+            cls._main_depth = max(0, cls._main_depth - 1)
+            if cls._main_depth == 0 and cls._prev is not None:
+                try:
+                    signal.signal(signal.SIGTERM, cls._prev)
+                except (ValueError, OSError):
+                    pass
+                cls._prev = None
 
     @staticmethod
     def _handler(signum, frame):
-        raise SystemExit(128 + signum)
+        raise Terminated(128 + signum)
 
 
 @contextmanager
@@ -308,7 +330,7 @@ def atomic_open(path, mode: str = "wb"):
             _fsync(f)
         _SYNCED.add(key)
         return
-    _sigterm_guard.acquire()
+    token = _sigterm_guard.acquire()
     try:
         tmp = _tmp_path_for(path)
         try:
@@ -320,7 +342,7 @@ def atomic_open(path, mode: str = "wb"):
             _remove_quiet(tmp)
             raise
     finally:
-        _sigterm_guard.release()
+        _sigterm_guard.release(token)
 
 
 def atomic_write_bytes(path, data) -> None:
@@ -343,16 +365,48 @@ class AtomicPublish:
         self._staged = []      # (tmp, final) in commit order
         self._removals = []    # paths deleted after all replaces succeeded
         self._guarded = False
+        self._token = False
 
     def _guard(self) -> None:
         if not self._guarded:
-            _sigterm_guard.acquire()
+            self._token = _sigterm_guard.acquire()
             self._guarded = True
 
     def _unguard(self) -> None:
         if self._guarded:
             self._guarded = False
-            _sigterm_guard.release()
+            token, self._token = self._token, False
+            _sigterm_guard.release(token)
+
+    def __del__(self):
+        # CONTRACT: AtomicPublish is WITH-ONLY (`with ply_io.AtomicPublish() as pub:`) or must
+        # be commit()ed/abort()ed explicitly. A publish dropped without either is a misuse;
+        # all __del__ does is best-effort removal of ITS OWN staged tmp files. It never takes
+        # the guard lock, never touches the guard's _main_depth/_prev, never changes the
+        # signal disposition (a finalizer can run at ANY bytecode, on ANY thread, inside the
+        # guard's locked region: touching guard state from here deadlocked / orphaned the
+        # handler, R48-01/02). The guard hold of such a dropped publish is NOT released.
+        # A SIGTERM that lands while this runs would be swallowed by the interpreter (an
+        # exception in __del__ is ignored), so it is recorded in a plain flag and re-raised as
+        # Terminated by the next _sigterm_guard.acquire() on the main thread (no lock, no
+        # signal call here).
+        terminated = False
+        try:
+            for tmp, _ in list(getattr(self, "_staged", ())):
+                try:
+                    _remove_quiet(tmp)
+                except Terminated:
+                    terminated = True
+                except BaseException:
+                    pass
+                _STAGING.discard(os.path.abspath(tmp))
+                _SYNCED.discard(os.path.abspath(tmp))
+        except Terminated:
+            terminated = True
+        except BaseException:
+            pass
+        if terminated:
+            _sigterm_guard._pending = True
 
     def _register(self, path) -> str:
         self._guard()

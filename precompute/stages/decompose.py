@@ -646,6 +646,11 @@ def persist_metrics_and_finalize(*, metrics, metrics_ok_path, metrics_refused_pa
     pub = ply_io.AtomicPublish()
     try:
         finalize_decompose(**finalize_kwargs, publisher=pub)
+    except ply_io.Terminated:
+        # SIGTERM during the publish is a TERMINATION, not a gate refusal: clean up and
+        # re-raise (rc 143) with no refused-metrics file and no REFUSED text.
+        pub.abort()
+        raise
     except SystemExit as e:
         pub.abort()
         ply_io.atomic_write_bytes(metrics_refused_path, json.dumps(metrics, indent=2).encode())
