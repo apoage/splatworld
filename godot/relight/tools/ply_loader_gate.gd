@@ -29,6 +29,9 @@ const FLOAT_COLS := [
 	"opacity", "albedo_r", "albedo_g", "albedo_b", "nx", "ny", "nz", "rough", "trans",
 ]
 const N := 3
+# `user://` is ONE directory shared by every Godot process on the machine (see carpet_smoke.gd): fixed scratch
+# names let two concurrent gate runs delete each other's fixture. Scratch paths carry the PID (T50/A3-06).
+var _pid: int = OS.get_process_id()
 
 # cols: Array of [name, type]. Writes N rows; float-typed cols get a distinct value, double 8B, uchar 1B.
 func _make(path: String, version: int, cols: Array, n: int = N) -> void:
@@ -100,7 +103,7 @@ func _expect_refusal(name: String, path: String, needle: String, logger: _Logger
 		problems.append("%s: refused but no push_error mentioning '%s' (got %s)" % [name, needle, logger.errors])
 
 func _body(problems: Array[String], logger: _Logger) -> void:
-	var p := "user://t37.vply"
+	var p := "user://t37_%d.vply" % _pid
 	var emis := ["emission_r", "emission_g", "emission_b"]
 
 	# controls

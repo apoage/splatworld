@@ -20,6 +20,20 @@ needs_godot = pytest.mark.skipif(
     skip_godot_unless_required(GODOT), reason="godot binary absent (set REQUIRE_GODOT=1 to fail)")
 
 
+_REAL_TMP = Path(os.environ.get("TMPDIR") or "/tmp")
+
+
+@pytest.fixture(autouse=True)
+def _no_run_gates_dir_leak():
+    """T50/A3-07: run_gates.sh keeps $TMPDIR/run_gates.XXXXXX on FAIL; no test may leave one in the real TMPDIR."""
+    before = {p.name for p in _REAL_TMP.glob("run_gates.*")}
+    yield
+    leaked = sorted({p.name for p in _REAL_TMP.glob("run_gates.*")} - before)
+    for n in leaked:
+        shutil.rmtree(_REAL_TMP / n, ignore_errors=True)
+    assert leaked == [], f"test leaked run_gates dirs into real TMPDIR: {leaked}"
+
+
 def _run(env_extra, cwd=None):
     env = dict(os.environ)
     env.update({k: v for k, v in env_extra.items() if v is not None})
@@ -77,10 +91,10 @@ def _inject(project, line):
 
 
 @needs_godot
-def test_negative_control_script_error(project_copy):
+def test_negative_control_script_error(project_copy, tmp_path):
     assert GODOT.exists(), "REQUIRE_GODOT=1 but godot binary missing"
     _inject(project_copy, "var _x := String(5)")
-    r = _run({"GODOT_BIN": str(GODOT), "GODOT_PROJECT_DIR": str(project_copy), "GATES": "smoke_test"})
+    r = _run({"GODOT_BIN": str(GODOT), "GODOT_PROJECT_DIR": str(project_copy), "GATES": "smoke_test", "TMPDIR": str(tmp_path)})
     assert r.returncode != 0, r.stdout + r.stderr
     assert r.stdout.strip().splitlines()[-1] == "RUN_GATES_RESULT FAIL"
     row = _row(r.stdout, "smoke_test")
@@ -88,21 +102,21 @@ def test_negative_control_script_error(project_copy):
 
 
 @needs_godot
-def test_negative_control_script_error_counted(project_copy):
+def test_negative_control_script_error_counted(project_copy, tmp_path):
     assert GODOT.exists(), "REQUIRE_GODOT=1 but godot binary missing"
     _inject(project_copy, "var _x: int = \"a\".to_int() + null")
-    r = _run({"GODOT_BIN": str(GODOT), "GODOT_PROJECT_DIR": str(project_copy), "GATES": "smoke_test"})
+    r = _run({"GODOT_BIN": str(GODOT), "GODOT_PROJECT_DIR": str(project_copy), "GATES": "smoke_test", "TMPDIR": str(tmp_path)})
     assert r.returncode != 0, r.stdout + r.stderr
     assert int(_row(r.stdout, "smoke_test")[2]) >= 1, r.stdout
 
 
 @needs_godot
-def test_negative_control_formatting_error(project_copy):
+def test_negative_control_formatting_error(project_copy, tmp_path):
     assert GODOT.exists(), "REQUIRE_GODOT=1 but godot binary missing"
     # literal "%g" is a PARSE error (SCRIPT ERROR); a runtime-built format string hits the engine's
     # generic "String formatting error" path instead - the class the formatting counter targets.
     _inject(project_copy, 'var _f := "%" + "g"; var _y := _f % 1.0')
-    r = _run({"GODOT_BIN": str(GODOT), "GODOT_PROJECT_DIR": str(project_copy), "GATES": "smoke_test"})
+    r = _run({"GODOT_BIN": str(GODOT), "GODOT_PROJECT_DIR": str(project_copy), "GATES": "smoke_test", "TMPDIR": str(tmp_path)})
     assert r.returncode != 0, r.stdout + r.stderr
     assert int(_row(r.stdout, "smoke_test")[3]) >= 1, r.stdout
 
@@ -113,7 +127,7 @@ def test_fake_godot_log_scan_independent_of_exit_code(tmp_path):
     fake = tmp_path / "fakegodot"
     fake.write_text("#!/usr/bin/env bash\necho 'SCRIPT ERROR: x'\nexit 0\n")
     fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
-    r = _run({"GODOT_BIN": str(fake), "GODOT_PROJECT_DIR": str(proj), "GATES": "a b"})
+    r = _run({"GODOT_BIN": str(fake), "GODOT_PROJECT_DIR": str(proj), "GATES": "a b", "TMPDIR": str(tmp_path)})
     assert r.returncode != 0
     assert r.stdout.strip().splitlines()[-1] == "RUN_GATES_RESULT FAIL"
     assert _row(r.stdout, "a")[1:3] == ["0", "1"]

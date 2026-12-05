@@ -27,6 +27,9 @@ class _ScriptErrCounter extends Logger:
 			last = "%s:%d %s %s" % [file, line, code, rationale]
 
 var _logger: _ScriptErrCounter
+# `user://` is ONE directory shared by every Godot process on the machine (see carpet_smoke.gd): fixed scratch
+# names let two concurrent gate runs delete each other's fixture. Scratch paths carry the PID (T50/A3-06).
+var _pid: int = OS.get_process_id()
 
 func _write(path: String, text: String) -> void:
 	var f := FileAccess.open(path, FileAccess.WRITE)
@@ -51,7 +54,7 @@ func _initialize() -> void:
 	quit(1 if not problems.is_empty() else 0)
 
 func _body(problems: Array[String]) -> void:
-	var asset := "user://t8_hostile.vply"
+	var asset := "user://t8_hostile_%d.vply" % _pid
 	var side := RelightEnvSH.sidecar_path(asset)
 	var rows := "[" + ",".join(range(9).map(func(_i): return "[0.1,0.1,0.1]")) + "]"
 	var hostile := ["5", "[\"godot_post_flip\"]", "{}", "null", "true", "1.5"]
@@ -111,7 +114,7 @@ func _body(problems: Array[String]) -> void:
 		problems.append("valid sidecar no longer loads 27 floats")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(side))
 	# PLY loader: header without schema comment -> null, no abort
-	var ply := "user://t8_bad.ply"
+	var ply := "user://t8_bad_%d.ply" % _pid
 	_write(ply, "ply\nformat ascii 1.0\nend_header\n")
 	if RelightPlyLoader.load(ply) != null:
 		problems.append("bad PLY loaded")
