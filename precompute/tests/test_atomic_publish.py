@@ -915,3 +915,159 @@ def test_dir_fsync_attempted_and_errors_ignored(tmp_path, monkeypatch):
     monkeypatch.setattr(ply_io.os, "open", spy)
     ply_io.atomic_write_bytes(tmp_path / "a", b"1")
     assert opened and (tmp_path / "a").read_bytes() == b"1"
+
+
+# ---- T45d / R51-01..03: a SIGTERM that lands inside AtomicPublish.__del__ must never be lost ----
+_TERMS = (143, -15)          # Terminated -> SystemExit 143, or killed by the default disposition
+
+
+def _drop_hook_prelude(committed: bool) -> str:
+    return """
+import gc, os, signal, sys, time
+from precompute.core import ply_io
+d = sys.argv[1]
+real = ply_io._remove_quiet
+sent = []
+def hooked(p):
+    if not sent:
+        sent.append(1)
+        os.kill(os.getpid(), signal.SIGTERM)          # lands inside the finalizer
+    real(p)
+ply_io._remove_quiet = hooked
+class Node: pass
+def make_cyclic_publish(commit):
+    n = Node(); n.me = n
+    n.pub = ply_io.AtomicPublish(); n.pub.stage_bytes(d + "/x", b"x")
+    if commit:
+        n.pub.commit()
+    # a committed publish keeps its (now removed) tmp name so __del__ still calls _remove_quiet
+    n.pub._staged.append((d + "/ghost.tmp", d + "/ghost"))
+"""
+
+
+def test_sigterm_in_finalizer_without_further_write_still_terminates(tmp_path):
+    """R51-01(a): pending SIGTERM + no later write: used to exit rc 0 after running on."""
+    code = _drop_hook_prelude(False) + """
+make_cyclic_publish(False)
+gc.collect()
+time.sleep(2)
+print("SURVIVED", flush=True)
+"""
+    r = _run_child(code, tmp_path)
+    assert r.returncode in _TERMS and "SURVIVED" not in r.stdout, (r.returncode, r.stdout, r.stderr)
+
+
+def test_sigterm_in_finalizer_inside_live_write_aborts_it(tmp_path):
+    """R51-01(b): CORRECT usage. A committed publish is GC'd inside a live `with atomic_open`
+    and SIGTERM lands in its __del__: the live write must abort (143), not commit + rc 0."""
+    code = _drop_hook_prelude(True) + """
+make_cyclic_publish(True)
+with ply_io.atomic_open(d + "/live", "wb") as f:
+    f.write(b"live")
+    gc.collect()
+    time.sleep(1)
+print("SURVIVED", flush=True)
+"""
+    r = _run_child(code, tmp_path)
+    assert r.returncode in _TERMS and "SURVIVED" not in r.stdout, (r.returncode, r.stdout, r.stderr)
+    assert not (tmp_path / "live").exists() and _no_tmp(tmp_path) == []
+
+
+def test_sigterm_at_every_line_of_finalizer_is_not_swallowed(tmp_path):
+    """R51-01(d): deliver SIGTERM at the k-th line event inside __del__ (and its callees in
+    ply_io), for every k: none may be swallowed ('Exception ignored in __del__', rc 0)."""
+    code = """
+import gc, os, signal, sys, time
+from precompute.core import ply_io
+d = sys.argv[2] if len(sys.argv) > 2 else None
+K = int(os.environ["K"])
+count = [0]
+def tracer(frame, event, arg):
+    if frame.f_code.co_filename == ply_io.__file__ and frame.f_code.co_name == "__del__" \\
+            and frame.f_locals.get("self").__class__ is ply_io.AtomicPublish:
+        def local(fr, ev, a):
+            if ev == "line":
+                count[0] += 1
+                if count[0] == K:
+                    print("HIT", flush=True)
+                    os.kill(os.getpid(), signal.SIGTERM)
+            return local
+        return local
+    return None
+class Node: pass
+n = Node(); n.me = n
+n.pub = ply_io.AtomicPublish(); n.pub.stage_bytes(sys.argv[1] + "/x", b"x")
+del n
+sys.settrace(tracer)
+gc.collect()
+sys.settrace(None)
+time.sleep(1)
+print("SURVIVED", flush=True)
+"""
+    env_base = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[2]))
+    hits = 0
+    for k in range(1, 40):
+        try:
+            r = subprocess.run([sys.executable, "-c", textwrap.dedent(code), str(tmp_path)],
+                               env=dict(env_base, K=str(k)), capture_output=True, text=True, timeout=10)
+        except subprocess.TimeoutExpired:
+            pytest.fail(f"k={k}: child hung")
+        if "HIT" not in r.stdout:
+            break
+        hits += 1
+        assert r.returncode in _TERMS and "SURVIVED" not in r.stdout, (k, r.returncode, r.stderr)
+    assert hits >= 3, hits
+
+
+def test_stale_pending_sigterm_still_terminates_cleanly_at_a_later_write(tmp_path):
+    code = _drop_hook_prelude(False) + """
+make_cyclic_publish(False)
+gc.collect()
+ply_io.atomic_write_bytes(d + "/later", b"later")
+print("SURVIVED", flush=True)
+"""
+    r = _run_child(code, tmp_path)
+    assert r.returncode in _TERMS and "SURVIVED" not in r.stdout, (r.returncode, r.stderr)
+    assert _no_tmp(tmp_path) == []
+
+
+def test_orphaned_publish_does_not_leak_depth_or_handler_after_next_write(tmp_path):
+    """R51-02: the guard hold of a dropped, un-committed publish is reclaimed by the next
+    main-thread acquire/release (state consistent: depth 0, handler back to SIG_DFL)."""
+    code = """
+import gc, signal, sys
+from precompute.core import ply_io
+d = sys.argv[1]
+g = ply_io._sigterm_guard
+class Node: pass
+n = Node(); n.me = n
+n.pub = ply_io.AtomicPublish(); n.pub.stage_bytes(d + "/x", b"x")
+del n
+gc.collect()
+assert g._main_depth == 1                              # __del__ itself touches nothing
+ply_io.atomic_write_bytes(d + "/y", b"y")
+assert g._main_depth == 0 and g._prev is None, (g._main_depth, g._prev)
+assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+ply_io.atomic_write_bytes(d + "/z", b"z")              # and stays balanced
+assert g._main_depth == 0 and signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+print("DONE")
+"""
+    r = _run_child(code, tmp_path)
+    assert r.returncode == 0 and "DONE" in r.stdout, (r.stdout, r.stderr)
+    assert _no_tmp(tmp_path) == []
+
+
+def test_release_backstop_honours_pending_flag_without_the_resend(tmp_path):
+    """T45d: even if the re-sent signal never arrives, the pending flag set in the finalizer is
+    consumed by release() of the live hold (main thread) -> 143, never rc 0."""
+    code = _drop_hook_prelude(True) + """
+ply_io._sigterm_guard._send_sigterm_later = staticmethod(lambda: None)   # resend neutralised
+make_cyclic_publish(True)
+with ply_io.atomic_open(d + "/live", "wb") as f:
+    f.write(b"live")
+    gc.collect()
+print("SURVIVED", flush=True)
+"""
+    r = _run_child(code, tmp_path)
+    assert r.returncode in _TERMS and "SURVIVED" not in r.stdout, (r.returncode, r.stdout, r.stderr)
+    assert _no_tmp(tmp_path) == []

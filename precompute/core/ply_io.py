@@ -19,6 +19,8 @@ import os
 import re
 import signal
 import threading
+import time
+import _thread
 import uuid
 
 import numpy as np
@@ -274,11 +276,66 @@ class _sigterm_guard:
     release. Only MAIN-thread holds install/restore the handler (counted separately), so a
     worker thread's acquire/release interleaved with the main thread's can never leave the
     handler installed (a worker can't call signal.signal). Bookkeeping is under a lock."""
-    _lock = threading.RLock()   # re-entrant: defence in depth (a GC-run finalizer on the
-                                # same thread must never self-deadlock here)
+    _lock = threading.RLock()   # DEAD WEIGHT, kept as defence in depth (T45d/R51-03): only
+                                # the main thread ever takes it (acquire/release return early
+                                # for other threads, __del__ never takes it), so a plain Lock
+                                # behaves identically (mutation-proved: no test distinguishes).
     _main_depth = 0
     _prev = None
-    _pending = False            # a SIGTERM was swallowed inside AtomicPublish.__del__
+    _pending = False            # backstop: a Terminated was caught inside AtomicPublish.__del__
+    _orphans = []               # one entry per dropped un-committed publish holding a main hold;
+                                # list.append is atomic, so any thread's __del__ may add (lock-free)
+
+    @classmethod
+    def _drain_orphans(cls) -> None:
+        """Main thread, under _lock: reclaim the holds of dropped (never committed/aborted)
+        publishes so depth is never stranded and the handler is restored (R51-02)."""
+        n = 0
+        while cls._orphans:
+            try:
+                cls._orphans.pop()
+            except IndexError:
+                break
+            n += 1
+        if n:
+            cls._main_depth = max(0, cls._main_depth - n)
+            cls._restore_if_idle()
+
+    @classmethod
+    def _restore_if_idle(cls) -> None:
+        if cls._main_depth == 0 and cls._prev is not None:
+            try:
+                signal.signal(signal.SIGTERM, cls._prev)
+            except (ValueError, OSError):
+                pass
+            cls._prev = None
+
+    @staticmethod
+    def _send_sigterm_later() -> None:
+        time.sleep(0.005)               # let the finalizer return first
+        try:
+            os.kill(os.getpid(), signal.SIGTERM)
+        except BaseException:
+            pass
+
+    @classmethod
+    def _redeliver(cls) -> None:
+        """Called from AtomicPublish.__del__ after it caught (and so consumed) a Terminated:
+        record the backstop flag and have a raw `_thread` (no threading-module locks, so safe
+        from a finalizer) re-send SIGTERM to the process a few ms later. A re-send issued
+        from the finalizer itself would fire at the very next eval-breaker, i.e. still INSIDE
+        __del__, and be swallowed again. No guard lock, no disposition change: the guard
+        handler (or, if already restored, the default action) takes the signal. A Terminated
+        landing in here just retries (flag first)."""
+        for _ in range(3):
+            try:
+                cls._pending = True
+                _thread.start_new_thread(cls._send_sigterm_later, ())
+                return
+            except Terminated:
+                continue
+            except BaseException:
+                return
 
     @classmethod
     def acquire(cls) -> bool:
@@ -289,6 +346,7 @@ class _sigterm_guard:
             cls._pending = False
             raise Terminated(128 + signal.SIGTERM)
         with cls._lock:
+            cls._drain_orphans()
             if cls._main_depth == 0:
                 cls._prev = None
                 try:
@@ -304,16 +362,26 @@ class _sigterm_guard:
         if not token:
             return
         with cls._lock:
+            cls._drain_orphans()
             cls._main_depth = max(0, cls._main_depth - 1)
-            if cls._main_depth == 0 and cls._prev is not None:
-                try:
-                    signal.signal(signal.SIGTERM, cls._prev)
-                except (ValueError, OSError):
-                    pass
-                cls._prev = None
+            cls._restore_if_idle()
+        if cls._pending and threading.current_thread() is threading.main_thread():
+            # a Terminated was swallowed in a finalizer while this hold was live (R51-01b):
+            # state is already consistent above, so honour it now
+            cls._pending = False
+            raise Terminated(128 + signal.SIGTERM)
 
     @staticmethod
     def _handler(signum, frame):
+        code, f = AtomicPublish.__del__.__code__, frame
+        while f is not None:
+            if f.f_code is code:
+                # interrupted anywhere under the finalizer (incl. its first bytecodes, before
+                # any try is entered): raising would be swallowed by the interpreter, so
+                # defer -- flag + a delayed re-send from a raw thread (see _redeliver)
+                _sigterm_guard._redeliver()
+                return
+            f = f.f_back
         raise Terminated(128 + signum)
 
 
@@ -382,32 +450,39 @@ class AtomicPublish:
     def __del__(self):
         # CONTRACT: AtomicPublish is WITH-ONLY (`with ply_io.AtomicPublish() as pub:`) or must
         # be commit()ed/abort()ed explicitly. A publish dropped without either is a misuse;
-        # all __del__ does is best-effort removal of ITS OWN staged tmp files. It never takes
-        # the guard lock, never touches the guard's _main_depth/_prev, never changes the
-        # signal disposition (a finalizer can run at ANY bytecode, on ANY thread, inside the
-        # guard's locked region: touching guard state from here deadlocked / orphaned the
-        # handler, R48-01/02). The guard hold of such a dropped publish is NOT released.
-        # A SIGTERM that lands while this runs would be swallowed by the interpreter (an
-        # exception in __del__ is ignored), so it is recorded in a plain flag and re-raised as
-        # Terminated by the next _sigterm_guard.acquire() on the main thread (no lock, no
-        # signal call here).
-        terminated = False
+        # __del__ does best-effort removal of ITS OWN staged tmp files. It never takes the
+        # guard lock, never touches _main_depth/_prev, never changes the signal disposition
+        # (a finalizer can run at ANY bytecode, on ANY thread, inside the guard's locked
+        # region: R48-01/02). A dropped publish that still holds a main-thread guard hold is
+        # recorded in the lock-free `_orphans` list; the next main-thread acquire/release
+        # reclaims the hold (R51-02). A SIGTERM that lands while this runs raises Terminated
+        # here, which the interpreter would swallow: it is caught, and the signal is RE-SENT
+        # to ourselves (`_redeliver`) so the guard handler re-fires after we return (T45d).
         try:
-            for tmp, _ in list(getattr(self, "_staged", ())):
-                try:
-                    _remove_quiet(tmp)
-                except Terminated:
-                    terminated = True
-                except BaseException:
-                    pass
-                _STAGING.discard(os.path.abspath(tmp))
-                _SYNCED.discard(os.path.abspath(tmp))
-        except Terminated:
-            terminated = True
+            try:
+                if getattr(self, "_guarded", False) and getattr(self, "_token", False):
+                    _sigterm_guard._orphans.append(1)
+                    self._guarded = False
+                terminated = False
+                for tmp, _ in list(getattr(self, "_staged", ())):
+                    for _attempt in range(2):          # retry once if SIGTERM interrupted the rm
+                        try:
+                            _remove_quiet(tmp)
+                            break
+                        except Terminated:
+                            terminated = True
+                        except BaseException:
+                            break
+                    _STAGING.discard(os.path.abspath(tmp))
+                    _SYNCED.discard(os.path.abspath(tmp))
+            except Terminated:
+                terminated = True
+            except BaseException:
+                pass
+            if terminated:
+                _sigterm_guard._redeliver()
         except BaseException:
-            pass
-        if terminated:
-            _sigterm_guard._pending = True
+            _sigterm_guard._pending = True            # Terminated landed in the handlers above
 
     def _register(self, path) -> str:
         self._guard()
