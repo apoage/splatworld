@@ -287,7 +287,8 @@ def main():
     if args.video and not args.asset:
         args.asset = name_from_video(args.video)
 
-    W = args.workspace or os.path.join(REPO, "assets", "raw", args.asset)
+    # A5-10: children run with cwd=REPO, so resolve a relative --workspace ONCE against the CALLER's cwd.
+    W = os.path.abspath(args.workspace) if args.workspace else os.path.join(REPO, "assets", "raw", args.asset)
     images = os.path.join(W, "images")
     colmap = os.path.join(W, "colmap")
     db = os.path.join(colmap, "database.db")

@@ -99,22 +99,25 @@ gitignored and not in a fresh clone), so there `ingest` resumes (it backfills co
 steps rather than re-running SfM). On a fresh clone `run.py` exits early (no raw workspace,
 and the source clips under `datasets/` are not published) — see the *Fresh clip* note below.
 `assets/built/pxl_144634/` is a decompose-built (relightable) asset, so `run.py` refuses a
-lone `export` over it; this M1 reproduction deliberately overwrites it with the neutral
-placeholder, hence `--neutral` (use `--out-root` below to avoid that):
+lone `export` over it. The M1 reproduction therefore builds into a gitignored scratch out-root
+and leaves the shipped hero untouched:
 
 ```bash
-python precompute/run.py --asset pxl_144634 --stages ingest,train_base,export --gpu 0 --neutral
+python precompute/run.py --asset pxl_144634 --stages ingest,train_base,export --gpu 0 --neutral \
+    --out-root .smoke/built
 ```
 
-Output lands in `assets/built/pxl_144634/`: `train_base.ply`, `asset.vply`, and the
+Output lands in `.smoke/built/pxl_144634/`: `train_base.ply`, `asset.vply`, and the
 `metrics_*.json` gates. M1 reference numbers: 204/204 frames registered, ~2.41 M
 gaussians, ~21.7 dB held-out PSNR.
 
-> Note: `assets/built/pxl_144634/` is tracked and already holds committed outputs, so a
-> rebuild overwrites them (expected — you're reproducing them). To build into a scratch dir
-> instead and leave the tree clean, add `--out-root .smoke/built` (gitignored).
->
 > Relative `--out-root` / `--video` paths resolve against the CALLER's cwd (changed in 0.34.0; before, the stage children resolved them against the repo root).
+>
+> **Footnote (explicit opt-in, destructive):** omitting `--out-root` makes the same command write
+> into the real `assets/built/pxl_144634/`. That REPLACES the relightable `asset.vply` (untracked,
+> gitignored, and not reproducible via `run.py` — see the Disclosure below), retrains the untracked
+> 567 MB `train_base.ply`, and deletes the tracked `asset_env_sh.json` sidecar. Do that only if you
+> mean to discard the shipped hero.
 
 > **Fresh clip (no raw workspace yet):** `run.py` fails fast if `assets/raw/<name>/`
 > is missing. Do the first extraction with the ingest module directly (it creates the
@@ -150,14 +153,14 @@ python precompute/run.py --asset pxl_144634 --stages decompose,export --gpu 0
 > `--stages decompose,label,export,transmission` (or `--stages all`).
 
 > **These do NOT reproduce the shipped hero assets.** `run.py` hard-codes
-> `--in <built>/train_base.ply` for `decompose` (`precompute/run.py:120`) — not the hand-cleaned
+> `--in <built>/train_base.ply` for `decompose` (`precompute/run.py:125`) — not the hand-cleaned
 > `train_base_clean.ply` — and has no `--max-sign-opposition` passthrough (no such flag in
 > `run.py`; `decompose.py`'s `--max-sign-opposition` defaults to `0.05`, the shipped assets used `0.35`), so on
 > these clouds the 5% sign-opposition gate refuses. Manual recipe (see the Disclosure
 > below and `DECISIONS` D7 in `tasks/DECISIONS.md`): call `python -m precompute.stages.decompose --in
 > <built>/train_base_clean.ply --sparse … --images … --out <built>/decompose.vply --env-out
 > <built>/env_sh.json --max-sign-opposition 0.35` directly (mirror the argument set at
-> `run.py:118-125`), then `run.py --stages label,export,transmission`. Prerequisite: a newly
+> `run.py:123-130`), then `run.py --stages label,export,transmission`. Prerequisite: a newly
 > cleaned cloud first needs `precompute/tools/refresh_baseline.py` to write
 > `metrics_train_base_clean.json` — `decompose` reads its baseline PSNR from
 > `metrics_<in-stem>.json` and its always-on 1.5 dB gate REJECTS if that file is missing

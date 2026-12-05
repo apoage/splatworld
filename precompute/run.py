@@ -53,7 +53,12 @@ def _normalize_asset(name: str) -> str:
     idx = n.find(prefix)
     if idx != -1:
         n = n[idx + len(prefix):]
-    return n.rstrip("/")
+    n = n.rstrip("/")
+    # A5-13: after the accepted `assets/raw/` spelling is stripped, only a BARE name may remain;
+    # os.path.join(root, "/abs") == "/abs" and ".." would escape RAW and --out-root.
+    if n in ("", ".", "..") or "/" in n or "\0" in n:
+        sys.exit(f"--asset must be a bare asset name (or assets/raw/<name>), got {name!r}")
+    return n
 
 
 def _with_decompose(stages):
@@ -258,8 +263,10 @@ def main():
     # strict: unknown flags are a hard error (a typo must not silently become a
     # different experiment). argparse exits nonzero with a clear message.
     args = ap.parse_args()
+    if args.asset is not None and args.all_assets:
+        ap.error("argument --asset: not allowed with argument --all-assets")
 
-    if args.asset:
+    if args.asset is not None:
         args.asset = _normalize_asset(args.asset)
 
     stages = STAGE_ORDER if args.stages == "all" else args.stages.split(",")
