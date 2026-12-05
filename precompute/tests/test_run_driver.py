@@ -43,11 +43,11 @@ def test_canonical_argv_unchanged(driver):
         [sys.executable, "-m", "precompute.stages.train_base",
          "--sparse", os.path.join(raw, "colmap/dense/sparse_txt"),
          "--images", os.path.join(raw, "colmap/dense/images"),
-         "--out", os.path.join("OUT", "a1", "train_base.ply"),
+         "--out", os.path.join(os.path.abspath("OUT"), "a1", "train_base.ply"),
          "--gpu", "0", "--steps", "50"],
         [sys.executable, "-m", "precompute.stages.export",
-         "--in", os.path.join("OUT", "a1", "train_base.ply"),
-         "--out", os.path.join("OUT", "a1", "asset.vply")],
+         "--in", os.path.join(os.path.abspath("OUT"), "a1", "train_base.ply"),
+         "--out", os.path.join(os.path.abspath("OUT"), "a1", "asset.vply")],
     ]
 
 

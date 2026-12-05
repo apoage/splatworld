@@ -280,13 +280,15 @@ def main():
     # the TRACKED assets/built and dirty the tree — reject an empty string instead.
     if args.out_root is not None and args.out_root == "":
         sys.exit("--out-root must not be empty (omit it for the default assets/built)")
-    built_root = args.out_root if args.out_root is not None else BUILT
+    # T56/A4-01: stage children run with cwd=REPO, so resolve every user path argument ONCE,
+    # relative to the CALLER's cwd, and hand the absolute path to pre-checks AND children.
+    built_root = os.path.abspath(args.out_root) if args.out_root is not None else BUILT
     for flag, val in (("--steps", args.steps), ("--fps", args.fps)):
         if val is not None and val <= 0:
             sys.exit(f"{flag} must be > 0 (got {val})")
     ingest_extra = []
     if args.video:
-        ingest_extra += ["--video", args.video]
+        ingest_extra += ["--video", os.path.abspath(args.video)]
     if args.fps is not None:
         ingest_extra += ["--fps", str(args.fps)]
     train_base_extra = []
