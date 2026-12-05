@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from gsplat import rasterization, DefaultStrategy
 from gsplat.strategy.ops import remove as _gs_remove
 from precompute.core import colmap_io, ply_io
+from precompute.core.cli_types import int_flag, positive_finite_float_flag
 
 from precompute.core.gaussmath import SH_C0, rgb2sh  # noqa: F401  (SH_C0 kept for API parity)
 
@@ -173,33 +174,37 @@ def finalize_train_base(*, out, metrics, write_ply, n_final, psnr, n_test, n_img
     print(f"[train_base] metrics -> {mpath}")
 
 
-def main():
+def build_parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("--sparse", required=True, help="COLMAP TXT sparse dir (undistorted PINHOLE)")
     ap.add_argument("--images", required=True, help="undistorted images dir")
     ap.add_argument("--out", required=True, help="output standard 3DGS .ply")
-    ap.add_argument("--steps", type=int, default=7000)
-    ap.add_argument("--sh-degree", type=int, default=3)
-    ap.add_argument("--test-every", type=int, default=8)
+    ap.add_argument("--steps", type=int_flag("--steps"), default=7000)
+    ap.add_argument("--sh-degree", type=int_flag("--sh-degree", minimum=0), default=3)
+    ap.add_argument("--test-every", type=int_flag("--test-every"), default=8)
     ap.add_argument("--min-psnr", type=finite_float, default=DEFAULT_MIN_PSNR_DB,
                     help="fail the stage if held-out PSNR falls below this (dB)")
     # --- densification / budget control (perf-budget task) --------------------
     # Omit ALL three for the historical uncapped baseline behaviour (2.39M @ 7000
     # steps on pxl_144634). Set --max-gaussians to target a runtime budget.
-    ap.add_argument("--max-gaussians", type=int, default=None,
+    ap.add_argument("--max-gaussians", type=int_flag("--max-gaussians"), default=None,
                     help="HARD cap on the Gaussian count: densification growth "
                          "stops once hit (final count is guaranteed <= this). "
                          "Omit for the uncapped default behaviour.")
-    ap.add_argument("--grow-grad2d", type=float, default=None,
+    ap.add_argument("--grow-grad2d", type=positive_finite_float_flag("--grow-grad2d"), default=None,
                     help="DefaultStrategy.grow_grad2d override (gsplat default "
                          "0.0002). Raise it (e.g. 4e-4) to densify more "
                          "selectively toward a budget. Omit to keep the default.")
-    ap.add_argument("--refine-stop-iter", type=int, default=None,
+    ap.add_argument("--refine-stop-iter", type=int_flag("--refine-stop-iter"), default=None,
                     help="DefaultStrategy.refine_stop_iter override (gsplat "
                          "default 15000). Lower it to stop densifying earlier. "
                          "Omit to keep the default.")
-    ap.add_argument("--gpu", type=int, default=0)
-    args = ap.parse_args()
+    ap.add_argument("--gpu", type=int_flag("--gpu", minimum=0), default=0)
+    return ap
+
+
+def main():
+    args = build_parser().parse_args()
 
     torch.cuda.set_device(args.gpu)
     dev = "cuda"

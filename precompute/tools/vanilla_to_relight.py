@@ -31,6 +31,7 @@ import json
 import numpy as np
 
 from precompute.core import ply_io, schema
+from precompute.core.geometry_gate import finite_geometry_problems
 from precompute.core.normals import smooth_normals_knn, local_coherence
 from precompute.stages.export import shortest_axis_normals
 
@@ -88,6 +89,12 @@ def main() -> None:
     n = int(g["xyz"].shape[0])
     if n == 0:
         raise SystemExit("input has 0 vertices")
+
+    # Fail-closed INPUT geometry gate (A2-05/T20), BEFORE any derivation or write: finite
+    # xyz/scale/rot + non-zero quaternions (shared with the writer; mirrors export's T6 gate).
+    geo = finite_geometry_problems(g["xyz"], g["scale"], g["rot"])
+    if geo:
+        raise SystemExit("non-finite/degenerate geometry: " + "; ".join(geo))
 
     # albedo = SH deg-0 DC only (higher SH dropped, per CLAUDE.md). Lower-clamp only
     # (NaN/negative guard) — matches export.py's neutral path; baked appearance may

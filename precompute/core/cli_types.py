@@ -17,3 +17,29 @@ def finite_float_flag(flag):
             raise argparse.ArgumentTypeError(f"{flag} must be finite, got {s!r}")
         return v
     return _conv
+
+
+def int_flag(flag, *, minimum=1):
+    """argparse `type=` factory: an integer >= `minimum` (default positive) or
+    ArgumentTypeError naming `flag`. Rejects nan/inf/floats/garbage."""
+    def _conv(s):
+        try:
+            v = int(s)
+        except (TypeError, ValueError):
+            raise argparse.ArgumentTypeError(f"{flag} must be an integer >= {minimum}, got {s!r}")
+        if v < minimum:
+            raise argparse.ArgumentTypeError(f"{flag} must be >= {minimum}, got {s!r}")
+        return v
+    return _conv
+
+
+def positive_finite_float_flag(flag):
+    """argparse `type=` factory: a finite float > 0 or ArgumentTypeError naming `flag`."""
+    base = finite_float_flag(flag)
+
+    def _conv(s):
+        v = base(s)
+        if v <= 0.0:
+            raise argparse.ArgumentTypeError(f"{flag} must be > 0, got {s!r}")
+        return v
+    return _conv

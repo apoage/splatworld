@@ -21,7 +21,13 @@ def _std_ply(tmp_path, scales=None, quats=None, xyz=None):
     scales = np.log(np.full((N, 3), 0.1, np.float32)) if scales is None else scales
     quats = np.tile(np.array([1.0, 0, 0, 0], np.float32), (N, 1)) if quats is None else quats
     p = tmp_path / "train_base.ply"
-    ply_io.write_standard_3dgs_ply(str(p), xyz, sh0, shN, opacity, scales, quats)
+    # write_standard_3dgs_ply (T20) refuses zero-norm/non-finite quats, so a deliberately bad
+    # quaternion row is patched into the raw bytes AFTER a valid write.
+    bad = ~np.isfinite(quats).all(axis=1) | (np.linalg.norm(quats, axis=1) == 0.0)
+    good = np.where(bad[:, None], np.array([1.0, 0, 0, 0], np.float32), quats)
+    ply_io.write_standard_3dgs_ply(str(p), xyz, sh0, shN, opacity, scales, good)
+    for row in np.flatnonzero(bad):
+        _set_rot_row_raw(p, int(row), quats[row])
     return p
 
 
@@ -111,6 +117,18 @@ def test_validate_ranges_rejects_unknown_key():
     with pytest.raises(ValueError, match="Rough"):
         schema.validate_ranges({"albedo_r": np.zeros(2), "Rough": np.array([9.0])})
     assert schema.validate_ranges({"rough": np.array([0.5])}) == []
+
+
+def _set_rot_row_raw(path, row, q):
+    """Overwrite rot_0..3 of one row in a standard-3DGS PLY's raw bytes (bypasses the writer)."""
+    raw = path.read_bytes()
+    hdr_end = raw.index(b"end_header\n") + len(b"end_header\n")
+    names = [ln.split()[-1] for ln in raw[:hdr_end].decode().splitlines()
+             if ln.startswith("property")]
+    arr = np.frombuffer(raw[hdr_end:], dtype=np.dtype([(n, "<f4") for n in names])).copy()
+    for k in range(4):
+        arr[f"rot_{k}"][row] = q[k]
+    path.write_bytes(raw[:hdr_end] + arr.tobytes())
 
 
 def _zero_rot_row_raw(path, row):

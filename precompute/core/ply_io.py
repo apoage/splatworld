@@ -24,6 +24,7 @@ import uuid
 import numpy as np
 
 from . import schema
+from .geometry_gate import quat_problems
 # SH degree-0 helpers live in gaussmath (single home); re-exported here so the
 # long-standing `ply_io.sh0_to_rgb` / `ply_io.SH_C0` call sites keep working.
 from .gaussmath import SH_C0, sh0_to_rgb, rgb2sh, rotmat_to_quat  # noqa: F401
@@ -607,6 +608,9 @@ def write_standard_3dgs_ply(path, xyz, sh0, shN, opacity, scales, quats):
     opacity = np.asarray(opacity, np.float32).reshape(n)
     scales = np.asarray(scales, np.float32).reshape(n, 3)
     quats = np.asarray(quats, np.float32).reshape(n, 4)
+    qprob = quat_problems(quats)           # zero-norm/NaN/Inf would silently become NaN below
+    if qprob:
+        raise ValueError("write_standard_3dgs_ply refused: " + "; ".join(qprob))
     quats = quats / np.linalg.norm(quats, axis=1, keepdims=True)
 
     names = ["x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2"]
