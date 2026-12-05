@@ -3,6 +3,7 @@ import ast
 import inspect
 import json
 import textwrap
+import numpy as np
 import pytest
 
 # Plain import on purpose (T26/MINOR-5): if gsplat/torch can't import, collection ERRORS
@@ -10,7 +11,9 @@ import pytest
 import precompute.stages.train_base as tb
 
 KW = dict(n_final=10, psnr=30.0, n_test=2, n_imgs=16, min_psnr=15.0,
-          max_gaussians=None, test_every=8)
+          max_gaussians=None, test_every=8, geometry={
+    "xyz": np.zeros((10, 3)), "scale": np.zeros((10, 3)),
+    "rot": np.tile([1.0, 0, 0, 0], (10, 1)), "opacity": np.zeros(10), "sh": np.zeros((10, 12))})
 
 
 def _w(data):

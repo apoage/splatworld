@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from gsplat import rasterization, DefaultStrategy
 from gsplat.strategy.ops import remove as _gs_remove
 from precompute.core import colmap_io, ply_io
+from precompute.core.geometry_gate import finite_geometry_problems
 from precompute.core.cli_types import int_flag, positive_finite_float_flag
 
 from precompute.core.gaussmath import SH_C0, rgb2sh  # noqa: F401  (SH_C0 kept for API parity)
@@ -107,7 +108,7 @@ def finite_float(s):
     return v
 
 
-def check_gates(*, n_final, psnr, n_test, n_imgs, min_psnr, max_gaussians, test_every):
+def check_gates(*, n_final, psnr, n_test, n_imgs, min_psnr, max_gaussians, test_every, geometry):
     """Fail-closed metric gates (CLAUDE.md invariant). raise SystemExit, NOT assert, so they
     survive `python -O` (matches the ingest stage's sys.exit convention)."""
     if n_final <= 0:
@@ -127,13 +128,26 @@ def check_gates(*, n_final, psnr, n_test, n_imgs, min_psnr, max_gaussians, test_
         raise SystemExit(
             f"[train_base] FATAL: held-out PSNR {psnr:.2f} dB < --min-psnr "
             f"{min_psnr} dB (training did not converge / bad inputs)")
+    # T55: never publish non-finite / zero-norm params (export would refuse hours later).
+    # `geometry` = the exact arrays about to be written: xyz, scale, rot, opacity, sh.
+    problems = finite_geometry_problems(geometry["xyz"], geometry["scale"], geometry["rot"])
+    for key in ("opacity", "sh"):
+        arr = np.asarray(geometry[key])
+        if arr.size:
+            bad = ~np.isfinite(arr.reshape(arr.shape[0], -1)).all(axis=1)
+            if bool(bad.any()):
+                problems.append(f"{key}: {int(bad.sum())} non-finite row(s) "
+                                f"(first indices {np.flatnonzero(bad)[:5].tolist()})")
+    if problems:
+        raise SystemExit("[train_base] FATAL: non-finite/degenerate gaussian parameters, "
+                         "refusing to publish: " + "; ".join(problems))
 
 
 GATE_REFUSED_EXIT = 3
 
 
 def finalize_train_base(*, out, metrics, write_ply, n_final, psnr, n_test, n_imgs,
-                        min_psnr, max_gaussians, test_every):
+                        min_psnr, max_gaussians, test_every, geometry):
     """Gate FIRST, then publish. A refused run writes only metrics_train_base_refused.json and
     leaves the prior train_base.ply + metrics_train_base.json byte-identical (decompose trusts
     that pair). On success the ply and metrics are written to temp files and atomically
@@ -144,7 +158,8 @@ def finalize_train_base(*, out, metrics, write_ply, n_final, psnr, n_test, n_img
     rpath = os.path.join(out_dir, "metrics_train_base_refused.json")
     try:
         check_gates(n_final=n_final, psnr=psnr, n_test=n_test, n_imgs=n_imgs,
-                    min_psnr=min_psnr, max_gaussians=max_gaussians, test_every=test_every)
+                    min_psnr=min_psnr, max_gaussians=max_gaussians, test_every=test_every,
+                    geometry=geometry)
     except SystemExit as e:
         with open(rpath, "w") as f:
             json.dump(metrics, f, indent=2)
@@ -355,22 +370,22 @@ def main():
         "wall_time_s": round(time.time() - t0, 1), "image_wh": [W, H],
     }
 
+    with torch.no_grad():
+        _geo = {k: params[n].detach().cpu().numpy() for k, n in (
+            ("xyz", "means"), ("sh0", "sh0"), ("shN", "shN"), ("opacity", "opacities"),
+            ("scale", "scales"), ("rot", "quats"))}
+    _geo["sh"] = np.concatenate([_geo["sh0"].reshape(n_final, -1),
+                                 _geo["shN"].reshape(n_final, -1)], 1)
+
     def _write_ply(path):
-        with torch.no_grad():
-            ply_io.write_standard_3dgs_ply(
-                path,
-                xyz=params["means"].detach().cpu().numpy(),
-                sh0=params["sh0"].detach().cpu().numpy(),
-                shN=params["shN"].detach().cpu().numpy(),
-                opacity=params["opacities"].detach().cpu().numpy(),
-                scales=params["scales"].detach().cpu().numpy(),
-                quats=params["quats"].detach().cpu().numpy(),
-            )
+        ply_io.write_standard_3dgs_ply(
+            path, xyz=_geo["xyz"], sh0=_geo["sh0"], shN=_geo["shN"], opacity=_geo["opacity"],
+            scales=_geo["scale"], quats=_geo["rot"])
 
     finalize_train_base(
         out=args.out, metrics=metrics, write_ply=_write_ply, n_final=n_final,
         psnr=psnr, n_test=len(test_idx), n_imgs=n_imgs, min_psnr=args.min_psnr,
-        max_gaussians=args.max_gaussians, test_every=args.test_every)
+        max_gaussians=args.max_gaussians, test_every=args.test_every, geometry=_geo)
     print(f"[train_base] DONE  N={n_final}  PSNR(heldout)={psnr:.2f} dB  -> {args.out}")
 
 
