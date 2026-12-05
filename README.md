@@ -50,7 +50,7 @@ the visible magenta speckle is that residual, not a render bug.
 | | Milestone | State |
 |---|---|---|
 | **M0** | GDGS render path + bidirectional splat/mesh depth occlusion | ✅ |
-| **M1** | precompute pipeline end to end (frames → COLMAP SfM → gsplat `train_base` → extended relightable `export`) | ✅ — 204/204 frames registered (`docs/decisions.md`, M1 ingest), 2.39 M gaussians, 21.7 dB held-out PSNR |
+| **M1** | precompute pipeline end to end (frames → COLMAP SfM → gsplat `train_base` → extended relightable `export`) | ✅ — 204/204 frames registered (`docs/decisions.md`, M1 ingest), 2.41 M gaussians, 21.7 dB held-out PSNR |
 | **M2** | `decompose` — inverse rendering for per-Gaussian albedo / normal / roughness + recovered environment light | ✅ |
 | **M3** | transmission — backlit grass/leaf glow + runtime toggle | ◑ code complete; milestone acceptance in progress |
 | **M4** | carpet + in-engine authoring tools (instanced foliage blocks) | ◑ carpet loader + instancing (1.45 M splats @ 277 fps, 1080p, 3090 — `docs/2026-07-18-perf-3b-findings.md`), Splat Studio authoring, Blender carpet-export and contract hardening shipped; 5–15 variants / full scene demo pending |

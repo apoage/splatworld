@@ -46,7 +46,7 @@ vertex count (for the perf-budget metric).
 HEADER PARSING IS NOT DUPLICATED. CLAUDE.md/invariant #2 puts all PLY byte handling in
 one place, and that holds here: the header parser is `precompute.core.ply_header`, which
 `ply_io` itself also consumes as its `_parse_header` (`ply_io._parse_header is
-ply_header.parse_header`). There is exactly ONE header implementation, and this module
+ply_header.parse_header`). There is one full header PARSER (`_ply_header_markers` in gaussian_twinkle is a 2nd marker-only scan); this module
 never touches the vertex body at all. The provenance marker likewise comes from
 `precompute.core.schema`, not a local copy. Both of those modules are import-free — see
 this module's opening note for why that is a cost/robustness choice and not, as previously

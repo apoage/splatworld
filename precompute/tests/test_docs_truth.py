@@ -106,7 +106,7 @@ def test_pipeline_fresh_clip_recipe_does_not_neutral_a_real_hero():
     assert re.search(r"--neutral. on a real built asset REPLACES its .asset\.vply. .{0,40}and deletes", block), \
         "must say plainly that --neutral on a real built asset REPLACES it and deletes the sidecar"
 
-
+    # A2-06: train_base gates count cap / test views / PSNR finite + floor + (T55) finite params in check_gates; docs must not say loosely "NaN checks".
 def test_pipeline_train_base_gate_does_not_claim_nan_checks():
     # A2-06: train_base gates count cap / test views / PSNR finite + floor (check_gates), not "NaN checks".
     row = next(l for l in _read("docs/pipeline.md").splitlines() if l.startswith("| `train_base` |"))
@@ -165,3 +165,92 @@ def test_pipeline_md_has_no_stale_decompose_line_cites():
     for fn in ("enforce_rerender_budget", "read_verified_baseline_psnr"):
         assert f"`{fn}`" in t and f"def {fn}(" in src
     assert '"--max-sign-opposition"' in src and "default=0.05" in src
+
+
+# ---- T53 docs truth round 3 (A3-03/04/05/08/09) ----
+def _lineno(rel, needle):
+    for i, l in enumerate(_read(rel).split("\n"), 1):
+        if needle in l:
+            return i
+    raise AssertionError(f"{needle!r} not found in {rel}")
+
+
+def test_godot_citations_are_derived_from_source():
+    # A3-08: line cites into relight.glsl / relight_pass.gd are DERIVED, so any edit turns this RED.
+    si = _lineno("godot/relight/relight.glsl", "uvec2 si = splat_instance_data[id];")
+    assert "Material m = materials[si.y];" in _read("godot/relight/relight.glsl").split("\n")[si]
+    mdl = _lineno("godot/relight/relight.glsl", "mat4 model = instance_model_matrices[si.x];")
+    n_end = _lineno("godot/relight/relight.glsl", "vec3 N = normalize(model3 * normal_obj);")
+    for rel, cite in (("godot/relight/relight_pass.gd", f"relight.glsl:{si}-{si + 1}"),
+                      ("godot/relight/carpet_loader.gd", f"relight.glsl:{si}-{si + 1}"),
+                      ("godot/relight/carpet_loader.gd", f"relight.glsl:{mdl}-{n_end}"),
+                      ("godot/relight/scatter_core.gd", f"relight.glsl:{mdl}-{n_end}")):
+        assert cite in _read(rel), f"{rel} must cite {cite}"
+    uniq = _lineno("godot/relight/relight_pass.gd", "materials are per UNIQUE resource")
+    multi = _lineno("godot/relight/relight_pass.gd", "static func set_materials_multi(")
+    t = _flat("godot/CLAUDE.md")
+    assert f"`relight_pass.gd:{uniq}`" in t and f"`set_materials_multi` at `:{multi}`" in t
+
+
+def test_gaussian_count_claim_matches_tracked_train_base_metrics():
+    # A3-09: README / pipeline.md quote the tracked pxl_144634 train_base n_gaussians (read-only).
+    import json
+    m = json.load(open(os.path.join(REPO, "assets/built/pxl_144634/metrics_train_base.json")))
+    n = f"{m['n_gaussians'] / 1e6:.2f} M"
+    assert n == "2.41 M", n
+    for rel in ("README.md", "docs/pipeline.md"):
+        t = _flat(rel)
+        assert n in t and "2.39 M" not in t, f"{rel} must quote {n}"
+    assert f"{m['psnr_heldout_db']:.1f} dB" in _flat("README.md")
+
+
+def test_gate_matrix_documents_t18b_refusals():
+    # A3-04
+    g = _flat("docs/gate-matrix.md")
+    assert "ingest_refused.json" in g
+    assert "write_refusal_marker" in g
+    assert "test_ingest_refusal_marker.py" in g
+    assert re.search(r"train_base. entry refusal.{0,200}rc 1.{0,120}no refused", g, re.I), \
+        "gate-matrix must document the train_base entry refusal (string exit rc 1, no refused file)"
+    assert "**rc 3** (`GATE_REFUSED_EXIT`) after writing" in g and "check_gates" in g
+    src = _read("precompute/stages/train_base.py")
+    assert "from precompute.stages.ingest import refusal_reason" in src and "sys.exit(f\"[train_base] FAIL:" in src
+    assert "def write_refusal_marker" in _read("precompute/stages/ingest.py")
+    c = _flat("CLAUDE.md")
+    assert "ingest_refused.json" in c and "train_base" in c.split("ingest_refused.json")[1][:600]
+    assert "SKIPS" in c.split("ingest_refused.json")[1][:700] or "skip" in c.split("ingest_refused.json")[1][:700]
+
+
+def test_train_base_validation_claim_is_widened_to_the_t55_finite_gate():
+    # A3-03 -> T53-rework-1: T55 added a finite/zero-norm parameter gate to train_base.check_gates.
+    # The docs must state it (unconditionally), and the claim must be backed by the code.
+    src = _read("precompute/stages/train_base.py")
+    assert "finite_geometry_problems(geometry[" in src and "refusing to publish" in src, \
+        "train_base.check_gates lost its T55 parameter gate: the widened doc claim is false"
+    assert 'for key in ("opacity", "sh")' in src
+    t = _flat("CLAUDE.md")
+    p = _flat("precompute/CLAUDE.md")
+    pl = next(l for l in _read("docs/pipeline.md").splitlines() if l.startswith("| `train_base` |"))
+    gm = next(l for l in _read("docs/gate-matrix.md").splitlines() if l.startswith("| `train_base` |"))
+    for txt in (t, p):
+        assert "no NaN/Inf check on the trained parameters" not in txt
+        assert "count / NaN / re-render PSNR" not in txt
+        assert "non-finite xyz/scale/rot/opacity/sh" in txt and "zero-norm quaternions" in txt and "rc 3" in txt
+    assert "Every stage asserts into `metrics.json`: Gaussian count, attribute range/NaN checks" not in t
+    assert "`train_base` gates count, cap, test views, held-out PSNR (finite + floor) and the trained parameters" in t
+    assert "metrics_train_base_refused.json" in p and "nothing published" in p
+    assert "finite xyz/scale/rot/opacity/sh" in pl and "rc 3" in pl and "metrics_train_base_refused.json" in pl
+    assert "finite xyz/scale/rot/opacity/sh" in gm and "zero-norm quaternion" in gm
+
+
+def test_ply_io_and_carpet_comments_are_not_overclaims():
+    # A3-05
+    ply = _read("precompute/core/ply_io.py")
+    assert "Every artifact writer goes through here" not in ply
+    assert "metrics_ingest.json" in ply and "metrics_clean.json" in ply
+    cx = _read("precompute/tools/carpet_export_core.py")
+    assert "exactly ONE header implementation" not in cx
+    assert "_ply_header_markers" in cx
+    # the comment claims about the exceptions are true:
+    assert 'open(' in _read("precompute/stages/ingest.py")
+    assert "metrics_clean.json" in _read("precompute/tools/clean_relight.py")

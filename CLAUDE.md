@@ -172,7 +172,8 @@ docs/decisions.md  # append-only log: every architecture change + plugin diff
   (coherent across neighbors, not per-block jitter); mode B basis blend.
 
 ## Validation — you cannot see pixels, so validate on data
-- Every stage asserts into `metrics.json`: Gaussian count, attribute range/NaN checks,
+- Every stage asserts into `metrics.json`; `train_base` gates count, cap, test views, held-out PSNR (finite + floor) and the
+  trained parameters (non-finite xyz/scale/rot/opacity/sh or zero-norm quaternions refuse, rc 3), the later stages add attribute range/NaN checks,
   and **re-render PSNR vs held-out views** (`decompose` must re-render within a fixed
   dB budget of `train_base` — if it can't reproduce the inputs, the decomposition is wrong).
 - `precompute/tests/`: golden test — tiny synthetic asset (~50 Gaussians) with known
@@ -230,6 +231,11 @@ NOT refused. `--all-assets` lists every offender before exiting nonzero (nothing
 of it (`run.py --help`: "allow a lone `export` to overwrite a decompose-built (relightable) asset with the M1
 neutral placeholder (default: refuse)"), deletes `asset_env_sh.json`, and prints a stderr warning if `export` is
 not in `--stages`. A direct `python -m precompute.stages.export` call has no such guard.
+Ingest refusal (T18b): a refused `ingest` (guards in `ingest.guard_failures`) writes `ingest_refused.json` next to
+`metrics_ingest.json`; `train_base` (entry, rc 1, no refused file) and `run.py` re-judge the workspace via
+`ingest.refusal_reason` (marker, or `passed:false`/corrupt/guard-failing metrics, fail closed): `--asset` refuses and
+`--all-assets` SKIPS + lists the asset (exit nonzero) whenever `train_base`/`decompose` would consume it without
+`ingest` in `--stages`; a passing re-ingest removes the marker.
 
 Blender tests (`test_blender_carpet_export.py`) locate Blender via `SPLAT_BLENDER` (explicit,
 never falls through) → `PATH` → `/snap/bin/blender`; absent Blender SKIPS them unless

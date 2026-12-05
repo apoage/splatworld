@@ -11,7 +11,7 @@ class_name CarpetLoader
 #    "region":{...}(optional, unused at load),
 #    "variants":[{"id","path"}, ...],
 #    "instances":[{"variant","pos":[x,y,z],"yaw","scale","seed"}, ...]}
-# TRS-only: pos + single Y-yaw + SCALAR uniform scale (relight.glsl:187-191 transforms
+# TRS-only: pos + single Y-yaw + SCALAR uniform scale (relight.glsl:188-192 transforms
 # the normal with rotation-only mat3(model), so shear / non-uniform scale is forbidden —
 # the contract structurally cannot express them). `seed` is reserved for M5 wind phase
 # and ignored here.
@@ -55,7 +55,7 @@ class_name CarpetLoader
 # Derivation. Three constraints pin the change of basis M (Blender vector → Godot vector):
 #   (1) up      → up      : +Z_b → +Y_g
 #   (2) forward → forward : −Y_b → −Z_g, i.e. +Y_b → +Z_g
-#   (3) det(M) = +1 — a PROPER rotation, no reflection. Mandatory: relight.glsl:187-191
+#   (3) det(M) = +1 — a PROPER rotation, no reflection. Mandatory: relight.glsl:188-192
 #       transforms the normal with the rotation-only mat3(model), so a reflected basis
 #       would flip every shaded normal against its own geometry (and no quaternion
 #       represents a reflection).
@@ -89,7 +89,7 @@ class_name CarpetLoader
 # NOT converted: `region` (the loader never consumes it — authoring metadata, so it stays
 # in the doc's declared frame) and `scale` (a scalar is frame-invariant).
 #
-# The one fragile coupling (relight.glsl:170-171): the shader reads
+# The one fragile coupling (relight.glsl:171-172): the shader reads
 # `materials[si.y]` where si.y is the GLOBAL unique splat-data index built by
 # GaussianSceneRegistry in FIRST-SEEN order (= the order nodes are add_child'd =
 # the order we spawn instances here). So the ordered unique-resource list passed to

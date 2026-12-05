@@ -45,7 +45,7 @@ that file, not a screenshot, is the pass/fail signal.
 | stage | reads | writes | gate (`metrics_*.json`) |
 |---|---|---|---|
 | `ingest` | a clip under `datasets/` | `assets/raw/<name>/colmap/dense/{sparse_txt,images}` | `metrics_ingest.json` — frames registered, reprojection error |
-| `train_base` | raw `sparse_txt` + `images` | `assets/built/<name>/train_base.ply` | `metrics_train_base.json` — held-out PSNR finite and ≥ `--min-psnr`, final count ≤ `--max-gaussians` (when set), ≥ 1 test view (`check_gates`) |
+| `train_base` | raw `sparse_txt` + `images` | `assets/built/<name>/train_base.ply` | `metrics_train_base.json` — held-out PSNR finite and ≥ `--min-psnr`, final count ≤ `--max-gaussians` (when set), ≥ 1 test view, and finite xyz/scale/rot/opacity/sh with non-zero quaternions (`check_gates`; a refusal exits rc 3, writes `metrics_train_base_refused.json`, publishes nothing) |
 | `decompose` | `train_base.ply` + views | `assets/built/<name>/decompose.vply` + `env_sh.json` | `metrics_decompose.json` — re-render PSNR within **1.5 dB** of `train_base` (else the decomposition is wrong) |
 | `label` | `decompose.vply` | `decompose.vply` (rewrites the `label` column in place) | `metrics_label.json` — label distribution check; fails if the heuristic (height + albedo colour) collapsed to one blanket label |
 | `export` | `train_base.ply` (+ `decompose.vply`, `env_sh.json`) | `assets/built/<name>/asset.vply` (+ `asset_env_sh.json`, the Godot-frame ambient sidecar) | `metrics_export.json` — schema/range/NaN + the one COLMAP→Godot flip |
@@ -107,7 +107,7 @@ python precompute/run.py --asset pxl_144634 --stages ingest,train_base,export --
 ```
 
 Output lands in `assets/built/pxl_144634/`: `train_base.ply`, `asset.vply`, and the
-`metrics_*.json` gates. M1 reference numbers: 204/204 frames registered, ~2.39 M
+`metrics_*.json` gates. M1 reference numbers: 204/204 frames registered, ~2.41 M
 gaussians, ~21.7 dB held-out PSNR.
 
 > Note: `assets/built/pxl_144634/` is tracked and already holds committed outputs, so a

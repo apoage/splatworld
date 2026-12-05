@@ -27,6 +27,6 @@ scripts; each writes a `metrics.json`. Runs in the `splat-relight` conda env (cu
   delete. `assets/raw/<name>/` is the ingest WORKSPACE: stages may create derived outputs
   there (frames, COLMAP db/model), but never touch source clips or another asset's dir.
 - COLMAP runs in a SEPARATE `colmap` conda env (`conda run -n colmap ...`); GPU flags are `FeatureExtraction.use_gpu` / `FeatureMatching.use_gpu` on this COLMAP (4.1.0).
-- Every stage asserts a metric that would FAIL if it broke (count / NaN / re-render PSNR).
+- Every stage asserts a metric that would FAIL if it broke (`train_base`: count / cap / test views / held-out PSNR finite + floor, and non-finite xyz/scale/rot/opacity/sh or zero-norm quaternions refuse (T55; rc 3, `metrics_train_base_refused.json`, nothing published); later stages add attribute range checks and the re-render PSNR budget).
 
 **Status:** M1 done; `decompose` (D1 decided), `label`, `transmission` shipped; built assets are `asset.vply`; the exporter writes schema v2 (`core/schema.py` SCHEMA_VERSION=2) but the current built hero assets (`assets/built/*/asset.vply`, `godot/gs_assets/*.vply`) are still v1 (`splat_relight_schema 1`, metrics_export `schema_version` 1; re-export pending, GOALS G16). Current state: `docs/decisions.md` + `tasks/QUEUE.md`.

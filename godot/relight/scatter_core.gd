@@ -16,7 +16,7 @@ class_name ScatterCore
 #         so a saved nudge/delete op targeting id=K resolves identically on replay.
 #   op  : source op index (a picked instance maps straight back to its stroke).
 #   variant / pos(Vector3) / yaw / scale : the TRS the loader consumes.
-# TRS-only: pos + single Y-yaw + SCALAR uniform scale (relight.glsl:187-191 transforms
+# TRS-only: pos + single Y-yaw + SCALAR uniform scale (relight.glsl:188-192 transforms
 # the normal with rotation-only mat3(model); shear / non-uniform scale / per-instance
 # tilt are structurally forbidden). ground_y is a scatter convention for fill/paint;
 # stamp/nudge may set any finite pos.y (the loader only validates finite pos + scale>0).

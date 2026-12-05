@@ -134,7 +134,7 @@ static func clear_materials() -> void:
 # RelightGaussianResource whose order MUST equal the GaussianSceneRegistry's unique-
 # resource FIRST-SEEN order (= the carpet_loader's spawn order). Concats each unique
 # resource's per-splat material buffer (`attr_data_byte`) back-to-back so that a merged
-# global data index `si.y` (relight.glsl:170-171) indexes into the SAME variant's
+# global data index `si.y` (relight.glsl:171-172) indexes into the SAME variant's
 # material region the registry uploaded its point data into. The registry dedups by
 # resource OBJECT identity, so materials are per UNIQUE resource (NOT per instance):
 # _material_count = Σ point_count over the ordered resources, matching

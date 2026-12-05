@@ -40,7 +40,7 @@ _sync_scene_resources` (`addons/gdgs/runtime/render/gaussian_scene_registry.gd`)
 - **Heavy Gaussian data** (60 floats = **240 B/splat**: pos/scale/rot/opacity/SH) is uploaded to
   VRAM **once per unique resource** (`:90-93`); every further instance reuses `resource_start_index`
   — no re-upload. **Our relight material buffer** (albedo/normal/rough/trans/object-space-centered-pos/emission, 64 B/splat, schema v2 — world pos is reconstructed per-instance from the model matrix, which is why this buffer is shareable)
-  is likewise **per unique resource, NOT per instance** (`relight_pass.gd:138`, `set_materials_multi`).
+  is likewise **per unique resource, NOT per instance** (`relight_pass.gd:139`, `set_materials_multi` at `:156`).
 - What DOES scale with instance count: a per-rendered-point **indirection array** = 2×int32 =
   **8 B/point/instance** (`:98-105`, maps each on-screen splat → which transform + which shared
   splat), plus a 64 B transform per instance. The indirection is unavoidable — it feeds the GLOBAL

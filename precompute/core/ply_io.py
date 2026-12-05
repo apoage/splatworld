@@ -182,7 +182,7 @@ def _schema_version_from_comments(comments) -> int | None:
 
 
 # --- atomic publish -----------------------------------------------------------
-# Every artifact writer goes through here (A2-01/A2-02): the new bytes land in a tmp file
+# Asset/PLY writers go through here (A2-01/A2-02; NOT metrics_ingest.json / metrics_clean.json = plain non-atomic open("w"); ingest's marker has its own tmp+replace): the new bytes land in a tmp file
 # in the SAME directory (same filesystem => os.replace is atomic), are flushed + fsync'd,
 # and only then replace the target (then the parent dir is fsync'd, best-effort). On ANY
 # exception (incl. SIGTERM -> SystemExit, see _sigterm_guard) the tmp is removed and the
