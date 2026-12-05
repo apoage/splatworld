@@ -135,6 +135,105 @@ def parse_model_metrics(sparse_txt: str, raw_frame_count: int) -> dict:
     }
 
 
+REFUSAL_MARKER = "ingest_refused.json"
+
+
+def write_refusal_marker(W, reasons, metrics_path=None):
+    """T18b: atomically (tmp + os.replace, same dir) record that ingest REFUSED this workspace,
+    so downstream (run.py --all-assets / --asset, train_base) can fail closed."""
+    path = os.path.join(W, REFUSAL_MARKER)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    doc = {"refused": True, "reasons": list(reasons), "metrics": metrics_path}
+    try:
+        with open(tmp, "w") as f:
+            json.dump(doc, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        dfd = os.open(W, os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    return path
+
+
+def clear_refusal_marker(W):
+    p = os.path.join(W, REFUSAL_MARKER)
+    if os.path.exists(p):
+        os.remove(p)
+
+
+def guard_failures(m):
+    """T18b: the ONE definition of ingest's fail-closed verdict over a metrics dict (shared by
+    finalize and refusal_reason so they cannot drift). Returns a list of failure messages
+    (empty = pass). Missing / non-numeric needed keys fail closed."""
+    def num(k):
+        v = m.get(k)
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    reg, dense, err = num("registered_frames"), num("dense_images"), num("mean_reproj_error_px")
+    bad = [k for k, v in (("registered_frames", reg), ("dense_images", dense),
+                          ("mean_reproj_error_px", err)) if v is None]
+    if bad:
+        return [f"[ingest] FAIL: metrics missing/non-numeric key(s) {bad}; cannot show ingest passed"]
+    out = []
+    if reg == 0:
+        out.append("[ingest] FAIL: COLMAP registered zero frames")
+    # train_base consumes dense/images - it MUST match the registered set
+    if dense != reg:
+        out.append(f"[ingest] FAIL: dense/images count {dense} != registered {reg} "
+                   f"(train_base would break on this set)")
+    if not math.isfinite(err):
+        out.append("[ingest] FAIL: mean reprojection error is not finite")
+    elif err >= 2.0:
+        out.append(f"[ingest] FAIL: mean reproj error {err} px >= 2.0 px budget")
+    return out
+
+
+def refusal_reason(W):
+    """T18b: None if the ingest workspace W is usable downstream, else a message. Refused iff
+    (a) ingest_refused.json exists (even unreadable), or (b) metrics_ingest.json exists and is
+    unreadable/corrupt/not a dict, says `passed: false`, or fails guard_failures() (fail CLOSED;
+    covers the crash window between the metrics write and the marker write, and workspaces
+    refused by pre-marker ingest). A workspace with neither file (legacy) is not refused."""
+    mk = os.path.join(W, REFUSAL_MARKER)
+    if os.path.exists(mk):
+        try:
+            with open(mk) as f:
+                why = "; ".join(str(r) for r in json.load(f).get("reasons", []))
+        except Exception:
+            why = "marker unreadable"
+        return f"ingest refused this workspace ({mk}): {why or 'no reason recorded'}"
+    mp = os.path.join(W, "metrics_ingest.json")
+    try:
+        with open(mp) as f:
+            m = json.load(f)
+        if not isinstance(m, dict):
+            raise ValueError("not a dict")
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        return f"{mp} is unreadable/corrupt ({e}); cannot show ingest passed"
+    if m.get("passed") is False:
+        return f"{mp} says passed: false"
+    fails = guard_failures(m)
+    if fails:
+        return f"{mp} fails the ingest guards: " + "; ".join(fails)
+    return None
+
+
+def _refuse(W, msg, mpath):
+    try:
+        write_refusal_marker(W, [msg], mpath)
+    except OSError as e:
+        print(f"[ingest] WARNING: could not write {REFUSAL_MARKER} ({e}); "
+              f"metrics_ingest.json still records the failure", file=sys.stderr, flush=True)
+    sys.exit(msg)
+
+
 def finalize(W, sparse_txt, dense_images, args, video, t0):
     """Compute metrics, write metrics_ingest.json, run the fail-closed guards."""
     m = parse_model_metrics(sparse_txt, _count_frames(os.path.join(W, "images")))
@@ -163,17 +262,10 @@ def finalize(W, sparse_txt, dense_images, args, video, t0):
               f"re-validate on known-good clip per task fallback.", flush=True)
 
     # --- fail-closed guards (explicit exits, NOT asserts: survive python -O) ---
-    if m["registered_frames"] == 0:
-        sys.exit("[ingest] FAIL: COLMAP registered zero frames")
-    # train_base consumes dense/images — it MUST match the registered set
-    if dense_n != m["registered_frames"]:
-        sys.exit(f"[ingest] FAIL: dense/images count {dense_n} != registered "
-                 f"{m['registered_frames']} (train_base would break on this set)")
-    if not math.isfinite(m["mean_reproj_error_px"]):
-        sys.exit("[ingest] FAIL: mean reprojection error is not finite")
-    if m["mean_reproj_error_px"] >= 2.0:
-        sys.exit(f"[ingest] FAIL: mean reproj error {m['mean_reproj_error_px']} px "
-                 f">= 2.0 px budget")
+    fails = guard_failures(m)
+    if fails:
+        _refuse(W, fails[0], mpath)
+    clear_refusal_marker(W)
     print(f"[ingest] DONE  {m['wall_time_s']}s  -> {sparse_txt}", flush=True)
 
 

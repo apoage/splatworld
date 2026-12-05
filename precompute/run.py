@@ -185,6 +185,16 @@ def _finite_min_psnr_drop(s):
     return v
 
 
+def _ingest_refusal(name, stages):
+    """T18b: message if ingest REFUSED this raw workspace (marker / passed:false / corrupt
+    metrics) and this run would consume it (train_base/decompose without a re-ingest), else None."""
+    if "ingest" in stages or not any(s in ("train_base", "decompose") for s in stages):
+        return None
+    from precompute.stages.ingest import refusal_reason
+    why = refusal_reason(os.path.join(RAW, name))
+    return f"refusing: [{name}] {why}; re-run with --stages ingest,... after fixing it" if why else None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--asset", help="asset name under assets/raw/")
@@ -337,9 +347,14 @@ def main():
                                 for n in names) if m]
             if msgs:
                 sys.exit("\n".join(msgs))
+        refused = {n: m for n in names if (m := _ingest_refusal(n, stages))}
+        if refused:
+            print("[run] SKIPPING ingest-refused assets (exit will be nonzero):\n  "
+                  + "\n  ".join(refused.values()), file=sys.stderr, flush=True)
+            names = [n for n in names if n not in refused]
         print(f"[run] {len(names)} assets over gpus {gpus}: {names}")
         # simple sequential round-robin (one asset per gpu at a time)
-        ok = True
+        ok = not refused
         for i, name in enumerate(names):
             ok = run_asset(name, stages, gpus[i % len(gpus)], extra, built_root) and ok
         sys.exit(0 if ok else 1)
@@ -354,6 +369,9 @@ def main():
         if not os.path.isdir(raw_dir):
             sys.exit(f"asset raw workspace not found: {raw_dir}\n"
                      f"(pass a name that exists under {RAW}/, e.g. --asset <name>)")
+    msg = _ingest_refusal(args.asset, stages)
+    if msg:
+        sys.exit(msg)
     if not args.neutral:
         msg = _export_overwrite_refusal(args.asset, stages, built_root)
         if msg:

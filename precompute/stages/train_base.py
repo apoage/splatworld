@@ -206,6 +206,13 @@ def build_parser():
 def main():
     args = build_parser().parse_args()
 
+    # T18b: refuse a workspace ingest refused (marker / failed metrics), before any GPU work.
+    from precompute.stages.ingest import refusal_reason
+    _ws = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(args.sparse))))
+    _why = refusal_reason(_ws)
+    if _why:
+        sys.exit(f"[train_base] FAIL: {_why}; re-run ingest successfully first")
+
     torch.cuda.set_device(args.gpu)
     dev = "cuda"
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
