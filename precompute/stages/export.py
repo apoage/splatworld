@@ -141,8 +141,9 @@ def _refuse(out_path: str, reason: str):
     leave any prior asset.ply / metrics_export.json untouched, exit nonzero."""
     d = os.path.dirname(os.path.abspath(out_path))
     os.makedirs(d, exist_ok=True)
-    with open(os.path.join(d, "metrics_export_refused.json"), "w") as f:
-        json.dump({"stage": "export", "refused": True, "refused_reason": reason}, f, indent=2)
+    ply_io.atomic_write_bytes(
+        os.path.join(d, "metrics_export_refused.json"),
+        json.dumps({"stage": "export", "refused": True, "refused_reason": reason}, indent=2).encode())
     raise SystemExit(f"[export] FATAL: {reason}")
 
 

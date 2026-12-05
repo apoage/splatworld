@@ -16,6 +16,9 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass
 import os
+import re
+import signal
+import threading
 import uuid
 
 import numpy as np
@@ -178,11 +181,49 @@ def _schema_version_from_comments(comments) -> int | None:
 # --- atomic publish -----------------------------------------------------------
 # Every artifact writer goes through here (A2-01/A2-02): the new bytes land in a tmp file
 # in the SAME directory (same filesystem => os.replace is atomic), are flushed + fsync'd,
-# and only then replace the target. On ANY exception the tmp is removed and the prior
-# target is left byte-identical -- a failed write (ENOSPC, ulimit -f, SIGKILL) can no
-# longer truncate hours of decompose output. A SIGKILL can still strand a `.*.tmp`, but
-# never a damaged target.
+# and only then replace the target (then the parent dir is fsync'd, best-effort). On ANY
+# exception (incl. SIGTERM -> SystemExit, see _sigterm_guard) the tmp is removed and the
+# prior target is left byte-identical. A SIGKILL can still strand a `.*.tmp`, never a
+# damaged target; the next write to the same target reaps tmps of DEAD pids (reap_stale_tmps).
+_TMP_RE = re.compile(r"^\.(?P<base>.+)\.(?P<pid>\d+)\.[0-9a-f]{8}\.tmp$")
+_STAGING: set = set()       # abs paths of AtomicPublish tmps: atomic_open writes them in place
+_SYNCED: set = set()        # staged tmps already fsync'd by atomic_open
+
+
+def _pid_dead(pid: int) -> bool:
+    if pid == os.getpid():
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:          # ESRCH
+        return True
+    except OSError:                     # EPERM etc: exists (or unknown) -> never touch
+        return False
+    return False
+
+
+def reap_stale_tmps(path) -> int:
+    """Delete `.<basename(path)>.<pid>.<8hex>.tmp` siblings whose pid is DEAD. Only the exact
+    tmp pattern of THIS target is considered; a live pid's tmp is never touched."""
+    d, base = os.path.split(os.path.abspath(os.fspath(path)))
+    n = 0
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return 0
+    for name in names:
+        m = _TMP_RE.match(name)
+        if m and m.group("base") == base and _pid_dead(int(m.group("pid"))):
+            try:
+                os.unlink(os.path.join(d, name))
+                n += 1
+            except OSError:
+                pass
+    return n
+
+
 def _tmp_path_for(path) -> str:
+    reap_stale_tmps(path)
     d, base = os.path.split(os.path.abspath(os.fspath(path)))
     return os.path.join(d, f".{base}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
 
@@ -199,20 +240,87 @@ def _fsync(f) -> None:
     os.fsync(f.fileno())
 
 
+def _fsync_dir(path) -> None:
+    """Best-effort fsync of the parent dir so the rename survives power loss. Filesystems
+    that refuse a dir open/fsync are ignored. (Durability is untestable here.)"""
+    try:
+        fd = os.open(os.path.dirname(os.path.abspath(os.fspath(path))), os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _replace(tmp, final) -> None:
+    os.replace(tmp, final)
+    _fsync_dir(final)
+
+
+class _sigterm_guard:
+    """While active, SIGTERM raises SystemExit(143) so the normal cleanup (`except
+    BaseException`) removes the tmp. Installed only from the main thread and only over the
+    default handler (never overrides a caller's own); nestable; restored on release."""
+    _depth = 0
+    _prev = None
+
+    @classmethod
+    def acquire(cls):
+        if cls._depth == 0:
+            cls._prev = None
+            if threading.current_thread() is threading.main_thread():
+                try:
+                    if signal.getsignal(signal.SIGTERM) == signal.SIG_DFL:
+                        cls._prev = signal.signal(signal.SIGTERM, cls._handler)
+                except (ValueError, OSError):
+                    cls._prev = None
+        cls._depth += 1
+
+    @classmethod
+    def release(cls):
+        cls._depth = max(0, cls._depth - 1)
+        if cls._depth == 0 and cls._prev is not None:
+            try:
+                signal.signal(signal.SIGTERM, cls._prev)
+            except (ValueError, OSError):
+                pass
+            cls._prev = None
+
+    @staticmethod
+    def _handler(signum, frame):
+        raise SystemExit(128 + signum)
+
+
 @contextmanager
 def atomic_open(path, mode: str = "wb"):
     """`with atomic_open(p) as f:` -- write to a same-dir tmp, fsync, os.replace onto `p`
     when the block exits cleanly; on any exception remove the tmp, re-raise, and leave
-    `p` untouched. Never leaves a tmp behind on success or failure."""
-    tmp = _tmp_path_for(path)
-    try:
-        with open(tmp, mode) as f:
+    `p` untouched. Never leaves a tmp behind on success or failure.
+    If `p` is itself a tmp staged by AtomicPublish, write it IN PLACE (one tmp, one fsync;
+    AtomicPublish owns the replace/cleanup)."""
+    key = os.path.abspath(os.fspath(path))
+    if key in _STAGING:
+        with open(path, mode) as f:
             yield f
             _fsync(f)
-        os.replace(tmp, os.fspath(path))
-    except BaseException:
-        _remove_quiet(tmp)
-        raise
+        _SYNCED.add(key)
+        return
+    _sigterm_guard.acquire()
+    try:
+        tmp = _tmp_path_for(path)
+        try:
+            with open(tmp, mode) as f:
+                yield f
+                _fsync(f)
+            _replace(tmp, os.fspath(path))
+        except BaseException:
+            _remove_quiet(tmp)
+            raise
+    finally:
+        _sigterm_guard.release()
 
 
 def atomic_write_bytes(path, data) -> None:
@@ -228,46 +336,77 @@ class AtomicPublish:
     aborts). RESIDUAL WINDOW: the replaces are individually atomic but not jointly -- a
     crash BETWEEN two os.replace calls (a few syscalls, no payload I/O) can leave a new
     file beside an old one. Stage payload first and metrics last, so metrics never
-    describe an artifact that is not yet there."""
+    describe an artifact that is not yet there. SIGTERM is turned into SystemExit from the
+    first stage until commit()/abort() so a terminated run cleans its tmps."""
 
     def __init__(self):
         self._staged = []      # (tmp, final) in commit order
         self._removals = []    # paths deleted after all replaces succeeded
+        self._guarded = False
 
-    def stage_bytes(self, path, data) -> None:
+    def _guard(self) -> None:
+        if not self._guarded:
+            _sigterm_guard.acquire()
+            self._guarded = True
+
+    def _unguard(self) -> None:
+        if self._guarded:
+            self._guarded = False
+            _sigterm_guard.release()
+
+    def _register(self, path) -> str:
+        self._guard()
         tmp = _tmp_path_for(path)
         self._staged.append((tmp, os.fspath(path)))      # registered first: abort() cleans a half-write
+        _STAGING.add(os.path.abspath(tmp))
+        return tmp
+
+    def stage_bytes(self, path, data) -> None:
+        tmp = self._register(path)
         with open(tmp, "wb") as f:
             f.write(data)
             _fsync(f)
 
     def stage_with(self, path, writer) -> None:
         """writer(tmp_path) must write a complete file at the path it is given (e.g.
-        write_asset_ply). It is only published to `path` at commit()."""
-        tmp = _tmp_path_for(path)
-        self._staged.append((tmp, os.fspath(path)))
+        write_asset_ply). atomic_open recognises the staged tmp and writes it in place (one
+        tmp, one fsync); a writer that bypasses atomic_open is fsync'd here. Published to
+        `path` only at commit()."""
+        tmp = self._register(path)
         writer(tmp)
+        if os.path.abspath(tmp) not in _SYNCED:
+            with open(tmp, "rb+") as f:
+                _fsync(f)
 
     def remove_on_commit(self, path) -> None:
         self._removals.append(os.fspath(path))
 
+    def _forget(self) -> None:
+        for tmp, _ in self._staged:
+            _STAGING.discard(os.path.abspath(tmp))
+            _SYNCED.discard(os.path.abspath(tmp))
+
     def abort(self) -> None:
         for tmp, _ in self._staged:
             _remove_quiet(tmp)
+        self._forget()
         self._staged.clear()
         self._removals.clear()
+        self._unguard()
 
     def commit(self) -> None:
         try:
             for tmp, final in self._staged:
-                os.replace(tmp, final)
+                _replace(tmp, final)
         except BaseException:
             self.abort()
             raise
+        self._forget()
         self._staged.clear()
         for p in self._removals:
             _remove_quiet(p)
         self._removals.clear()
+        self._unguard()
 
     def __enter__(self):
         return self

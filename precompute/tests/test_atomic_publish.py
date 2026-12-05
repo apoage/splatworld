@@ -307,3 +307,259 @@ def test_real_rlimit_fsize_transmission_in_place_keeps_asset(tmp_path):
     assert _md5(x) == before
     assert ply_io.read_asset_ply(str(x)).count == 4000
     assert _no_tmp(tmp_path) == []
+
+
+# =====================================================================================
+# T45b follow-ups (R42 F1/F3/F4/F5/F6)
+# =====================================================================================
+def _fail_second_replace(monkeypatch):
+    real, calls = os.replace, []
+
+    def fake(src, dst, *a, **kw):
+        calls.append((os.path.basename(src), os.path.basename(dst)))
+        if len(calls) == 2:
+            raise OSError(errno.EIO, "replace failed (injected)")
+        return real(src, dst, *a, **kw)
+
+    monkeypatch.setattr(ply_io.os, "replace", fake)
+    return calls
+
+
+def test_second_replace_failure_cleans_tmps_skips_removals_pins_order(tmp_path, monkeypatch):
+    a, b, c, stale = (tmp_path / n for n in ("a", "b", "c", "stale"))
+    for p in (a, b, c):
+        p.write_bytes(p.name.encode() + b"0")
+    stale.write_bytes(b"S")
+    calls = _fail_second_replace(monkeypatch)
+    with pytest.raises(OSError, match="replace failed"):
+        with ply_io.AtomicPublish() as pub:
+            pub.stage_bytes(a, b"a1")
+            pub.stage_with(b, lambda t: Path(t).write_bytes(b"b1"))
+            pub.stage_bytes(c, b"c1")                   # metrics-style LAST
+            pub.remove_on_commit(stale)
+            pub.commit()
+    # order pinned: staged order == replace order (kills reversed-order / metrics-first mutants)
+    assert [d for _, d in calls] == ["a", "b"]
+    assert a.read_bytes() == b"a1"                       # 1st replace landed (documented window)
+    assert b.read_bytes() == b"b0" and c.read_bytes() == b"c0"
+    assert stale.exists()                                # removals NOT performed
+    assert _no_tmp(tmp_path) == []                       # remaining tmps cleaned
+
+
+def test_removals_run_only_after_all_replaces(tmp_path, monkeypatch):
+    a, stale = tmp_path / "a", tmp_path / "stale"
+    stale.write_bytes(b"S")
+    seen = []
+    real = os.replace
+
+    def spy(src, dst, *x, **k):
+        seen.append(stale.exists())
+        return real(src, dst, *x, **k)
+
+    monkeypatch.setattr(ply_io.os, "replace", spy)
+    with ply_io.AtomicPublish() as pub:
+        pub.remove_on_commit(stale)
+        pub.stage_bytes(a, b"a1")
+        pub.commit()
+    assert seen == [True] and not stale.exists()         # stale still present AT the replace
+
+
+def test_export_second_replace_failure_keeps_stale_sidecar_and_staging_order(tmp_path, monkeypatch):
+    tb = tmp_path / "train_base.ply"
+    a = _arrays(16)
+    ply_io.write_standard_3dgs_ply(str(tb), a["xyz"], a["sh0"], np.zeros((16, 0, 3), np.float32),
+                                   a["opacity"], a["scales"], a["quats"])
+    out_dir = tmp_path / "built"
+    out_dir.mkdir()
+    out = out_dir / "asset.vply"
+    argv = ["export", "--in", str(tb), "--out", str(out)]
+    monkeypatch.setattr(sys, "argv", argv)
+    export_mod.main()
+    side = out_dir / "asset_env_sh.json"
+    side.write_text('{"stale": true}')
+    refused = out_dir / "metrics_export_refused.json"
+    refused.write_text("{}")
+    names = ["asset_env_sh.json", "metrics_export_refused.json"]
+    before = {n: _md5(out_dir / n) for n in names}
+    calls = _fail_second_replace(monkeypatch)
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(OSError, match="replace failed"):
+        export_mod.main()
+    assert [d for _, d in calls] == ["asset.vply", "metrics_export.json"]   # asset first, metrics last
+    assert {n: _md5(out_dir / n) for n in names} == before                  # removals not done
+    assert _no_tmp(out_dir) == []
+
+
+# ---- F1: gitignore + stale-tmp reaper + SIGTERM -----------------------------------------
+def test_tmp_names_are_gitignored():
+    r = subprocess.run(["git", "check-ignore", "-v", "assets/built/x/.asset.vply.123.ab12cd34.tmp",
+                        "assets/built/x/..asset.vply.9.ab12cd34.tmp.9.ab12cd34.tmp"],
+                       cwd=REPO, capture_output=True, text=True)
+    assert r.returncode == 0 and len(r.stdout.strip().splitlines()) == 2, r.stdout + r.stderr
+    r = subprocess.run(["git", "check-ignore", "-q", "assets/built/x/asset.vply.keep"],
+                       cwd=REPO, capture_output=True)
+    assert r.returncode == 1                              # real names are not swallowed
+
+
+def _dead_pid():
+    p = subprocess.Popen([sys.executable, "-I", "-c", "pass"])
+    p.wait()
+    return p.pid
+
+
+def test_write_reaps_dead_pid_tmp_only(tmp_path):
+    base = "asset.vply"
+    dead = tmp_path / f".{base}.{_dead_pid()}.deadbeef.tmp"
+    live = tmp_path / f".{base}.{os.getppid()}.deadbeef.tmp"     # parent: alive
+    mine = tmp_path / f".{base}.{os.getpid()}.deadbeef.tmp"
+    other = tmp_path / f".other.vply.{_dead_pid()}.deadbeef.tmp"  # other target
+    odd = tmp_path / f".{base}.{_dead_pid()}.NOTHEX.tmp"          # not the exact pattern
+    odd2 = tmp_path / f"{base}.{_dead_pid()}.deadbeef.tmp"        # no leading dot
+    for p in (dead, live, mine, other, odd, odd2):
+        p.write_bytes(b"x")
+    ply_io.write_asset_ply(str(tmp_path / base), _asset(8))
+    assert not dead.exists()
+    assert all(p.exists() for p in (live, mine, other, odd, odd2))
+
+
+def test_stage_reaps_dead_pid_tmp_of_each_staged_target(tmp_path):
+    dead = tmp_path / f".metrics.json.{_dead_pid()}.0a0a0a0a.tmp"
+    dead.write_bytes(b"x")
+    with ply_io.AtomicPublish() as pub:
+        pub.stage_bytes(tmp_path / "metrics.json", b"{}")
+        pub.commit()
+    assert not dead.exists()
+
+
+_SLOW = textwrap.dedent("""
+    import sys, time
+    sys.path.insert(0, sys.argv[1])
+    from precompute.core import ply_io
+    with ply_io.atomic_open(sys.argv[2]) as f:
+        f.write(b"N" * 1000)
+        f.flush()
+        print("READY", flush=True)
+        time.sleep(60)
+""")
+
+
+def test_sigterm_runs_cleanup_and_keeps_prior_target(tmp_path):
+    import signal
+    t = tmp_path / "x.vply"
+    t.write_bytes(b"PRIOR" * 100)
+    before = _md5(t)
+    p = subprocess.Popen([sys.executable, "-I", "-c", _SLOW, str(REPO), str(t)],
+                         stdout=subprocess.PIPE, text=True)
+    assert p.stdout.readline().strip() == "READY"
+    assert any(n.endswith(".tmp") for n in os.listdir(tmp_path))
+    p.send_signal(signal.SIGTERM)
+    p.wait(timeout=30)
+    assert p.returncode != 0
+    assert _no_tmp(tmp_path) == [] and _md5(t) == before
+
+
+def test_sigterm_during_staged_publish_cleans_all_tmps(tmp_path):
+    import signal
+    script = textwrap.dedent("""
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        from precompute.core import ply_io
+        with ply_io.AtomicPublish() as pub:
+            pub.stage_bytes(sys.argv[2] + "/a", b"a")
+            print("READY", flush=True)
+            time.sleep(60)
+    """)
+    p = subprocess.Popen([sys.executable, "-I", "-c", script, str(REPO), str(tmp_path)],
+                         stdout=subprocess.PIPE, text=True)
+    assert p.stdout.readline().strip() == "READY"
+    p.send_signal(signal.SIGTERM)
+    p.wait(timeout=30)
+    assert p.returncode != 0 and _no_tmp(tmp_path) == []
+
+
+def test_sigterm_handler_restored_after_write(tmp_path):
+    import signal
+    before = signal.getsignal(signal.SIGTERM)
+    ply_io.atomic_write_bytes(tmp_path / "a", b"1")
+    assert signal.getsignal(signal.SIGTERM) == before
+
+
+# ---- F5: one tmp per staged target, long basenames ----------------------------------------
+def test_staged_writer_uses_single_tmp_and_single_fsync(tmp_path, monkeypatch):
+    seen, fsyncs = [], []
+    real_open, real_fsync = open, os.fsync
+
+    def spy_open(path, mode="r", *a, **kw):
+        if "w" in mode:
+            seen.append(os.path.basename(os.fspath(path)))
+        return real_open(path, mode, *a, **kw)
+
+    monkeypatch.setattr(ply_io, "open", spy_open, raising=False)
+    monkeypatch.setattr(ply_io.os, "fsync", lambda fd: (fsyncs.append(fd), real_fsync(fd))[1])
+    with ply_io.AtomicPublish() as pub:
+        pub.stage_with(tmp_path / "asset.vply", lambda t: ply_io.write_asset_ply(t, _asset(8)))
+        pub.commit()
+    assert len(seen) == 1 and seen[0].count(".tmp") == 1, seen      # no nested ..x.tmp.PID.tmp
+    assert len(fsyncs) == 2, fsyncs                                 # ONE file fsync + one dir fsync
+    assert ply_io.read_asset_ply(str(tmp_path / "asset.vply")).count == 8
+
+
+def test_staged_writer_without_atomic_open_still_fsynced_and_published(tmp_path):
+    with ply_io.AtomicPublish() as pub:
+        pub.stage_with(tmp_path / "w", lambda t: Path(t).write_bytes(b"raw"))
+        pub.commit()
+    assert (tmp_path / "w").read_bytes() == b"raw" and _no_tmp(tmp_path) == []
+
+
+def test_long_basename_staged_and_direct(tmp_path):
+    name = "L" * 230 + ".vply"
+    name = name[-230:]
+    with ply_io.AtomicPublish() as pub:
+        pub.stage_with(tmp_path / name, lambda t: ply_io.write_asset_ply(t, _asset(4)))
+        pub.commit()
+    assert ply_io.read_asset_ply(str(tmp_path / name)).count == 4
+    ply_io.write_asset_ply(str(tmp_path / name), _asset(5))
+    assert ply_io.read_asset_ply(str(tmp_path / name)).count == 5
+    assert _no_tmp(tmp_path) == []
+
+
+def test_staged_failure_after_stage_leaves_no_tmp(tmp_path, monkeypatch):
+    _failing_open(monkeypatch, [ply_io], "x.vply", limit=200)
+    with pytest.raises(OSError, match="injected"):
+        with ply_io.AtomicPublish() as pub:
+            pub.stage_with(tmp_path / "x.vply", lambda t: ply_io.write_asset_ply(t, _asset(30)))
+    assert _no_tmp(tmp_path) == [] and not (tmp_path / "x.vply").exists()
+
+
+# ---- F6: export _refuse is atomic -------------------------------------------------------------
+def test_export_refuse_write_is_atomic(tmp_path, monkeypatch):
+    refused = tmp_path / "metrics_export_refused.json"
+    refused.write_text('{"prior": true}')
+    before = _md5(refused)
+    _failing_open(monkeypatch, [ply_io, export_mod], "metrics_export_refused.json", limit=5)
+    with pytest.raises(OSError, match="injected"):
+        export_mod._refuse(str(tmp_path / "asset.vply"), "why")
+    assert _md5(refused) == before and _no_tmp(tmp_path) == []
+
+
+def test_export_refuse_writes_same_bytes_as_before(tmp_path):
+    with pytest.raises(SystemExit, match="FATAL: why"):
+        export_mod._refuse(str(tmp_path / "asset.vply"), "why")
+    exp = json.dumps({"stage": "export", "refused": True, "refused_reason": "why"}, indent=2)
+    assert (tmp_path / "metrics_export_refused.json").read_text() == exp
+
+
+# ---- F3: directory fsync after replace (best-effort; durability itself is untestable) -------
+def test_dir_fsync_attempted_and_errors_ignored(tmp_path, monkeypatch):
+    real_open_dir = os.open
+    opened = []
+
+    def spy(path, flags, *a, **kw):
+        if os.path.abspath(os.fspath(path)) == str(tmp_path):
+            opened.append(flags)
+            raise OSError(errno.EINVAL, "fs refuses dir open (injected)")
+        return real_open_dir(path, flags, *a, **kw)
+
+    monkeypatch.setattr(ply_io.os, "open", spy)
+    ply_io.atomic_write_bytes(tmp_path / "a", b"1")
+    assert opened and (tmp_path / "a").read_bytes() == b"1"

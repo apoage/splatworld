@@ -81,5 +81,9 @@ godot/gs_assets/metrics_carpet_export.json
 godot/gs_assets/.*.tmp-*
 *.bak
 
+# atomic-publish tmps (ply_io._tmp_path_for: `.<target>.<pid>.<8hex>.tmp`); a SIGKILL can strand one.
+# Dot-prefixed + .tmp suffix only -- never matches a real asset name.
+.*.tmp
+
 # synthetic GT renders (large; regenerate via precompute/synthetic/make_plant.py)
 assets/synthetic/
