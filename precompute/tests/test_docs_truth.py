@@ -256,29 +256,52 @@ def test_ply_io_and_carpet_comments_are_not_overclaims():
     assert "metrics_clean.json" in _read("precompute/tools/clean_relight.py")
 
 
-def test_no_tracked_doc_cites_untracked_orch_paths():
-    # A4-03: orch/ is untracked, so a tracked doc/source citing orch/<path> is a dead pointer.
+def _tracked_text_files():
     import subprocess
     files = subprocess.run(["git", "ls-files"], cwd=REPO, capture_output=True, text=True, check=True).stdout.split("\n")
-    tracked = {f for f in files if f}
+    return sorted(f for f in files if f)
+
+
+# R64 MINOR-1: an absolute/relative prefix (`/home/x/orch/GOALS.md`, `./orch/x.md`) still dangles, so only a
+# WORD char or '-' before `orch/` (torch/, my-orch/) exempts a hit; every tracked text file is scanned
+# (any extension, e.g. .yml/.glsl/.tscn), binary files skipped on UnicodeDecodeError.
+_ORCH_PAT = re.compile(r"(?<![\w-])orch/[\w.-]+")
+
+
+def _orch_cites(txt):
+    out = []
+    for m in _ORCH_PAT.finditer(txt):
+        # historical prose in CHANGELOG/decisions/lore/tasks may name the orchestration dir; a
+        # cited FILE path (orch/<dir>/<file>) is what dangles.
+        if txt[m.end():m.end() + 1] == "/" or "." in m.group(0).split("/")[-1]:
+            out.append(m.group(0))
+    return out
+
+
+def test_orch_cite_pattern_catches_the_r64_holes():
+    for probe in ("see /home/lukas/splatworld/orch/GOALS.md", "see ./orch/GOALS.md", "# see orch/handbacks/T5.md",
+                  "x: orch/handbacks/T5", "../orch/GOALS.md", "(orch/GOALS.md)"):
+        assert _orch_cites(probe), probe
+    for ok in ("torch/utils.py", "the orch/ dir", "branches orch/T58", "my-orch/x.md"):
+        assert not _orch_cites(ok), ok
+
+
+def test_no_tracked_doc_cites_untracked_orch_paths():
+    # A4-03: orch/ is untracked, so a tracked doc/source citing orch/<path> is a dead pointer.
+    tracked = set(_tracked_text_files())
     assert not any(f.startswith("orch/") for f in tracked), "orch/ must stay untracked"
-    pat = re.compile(r"(?<![\w/.-])orch/[\w.-]+")
     bad = []
     for rel in sorted(tracked):
-        if not rel.endswith((".md", ".py", ".sh", ".gd", ".json", ".txt")) or rel == "precompute/tests/test_docs_truth.py":
+        if rel == "precompute/tests/test_docs_truth.py":
             continue
         p = os.path.join(REPO, rel)
-        if not os.path.isfile(p):
+        if not os.path.isfile(p) or os.path.islink(p):
             continue
         try:
             txt = open(p, encoding="utf-8").read()
         except UnicodeDecodeError:
             continue
-        for m in pat.finditer(txt):
-            # historical prose in CHANGELOG/decisions/lore/tasks may name the orchestration dir; a
-            # cited FILE path (orch/<dir>/<file>) is what dangles.
-            if txt[m.end():m.end() + 1] == "/" or "." in m.group(0).split("/")[-1]:
-                bad.append(f"{rel}: {m.group(0)}")
+        bad += [f"{rel}: {c}" for c in _orch_cites(txt)]
     assert not bad, f"tracked files cite untracked orch/ paths: {bad}"
 
 
@@ -293,12 +316,55 @@ def test_gate_matrix_inlines_the_t38_mutation_evidence():
         assert f"def {name}" in _read("precompute/tests/test_gate_closure.py")
 
 
+def _bare_script_capable_modules():
+    """Behaviour: run `python <module>.py --help` bare from a FOREIGN cwd (PYTHONPATH unset); a module
+    works as a bare script iff it exits 0 printing usage. Any other failure must be the
+    `No module named 'precompute'` import error, else the probe itself is broken."""
+    import subprocess
+    import sys
+    import tempfile
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    mods = ["run.py"] + [f"{d}/{f}" for d in ("stages", "tools")
+                         for f in sorted(os.listdir(os.path.join(REPO, "precompute", d)))
+                         if f.endswith(".py") and f != "__init__.py"]
+    works = set()
+    with tempfile.TemporaryDirectory() as foreign:
+        for m in mods:
+            r = subprocess.run([sys.executable, os.path.join(REPO, "precompute", m), "--help"], cwd=foreign,
+                               env=env, capture_output=True, text=True, timeout=120)
+            if r.returncode == 0 and "usage:" in r.stdout:
+                works.add(m)
+            else:
+                assert "No module named 'precompute'" in r.stderr, (m, r.returncode, r.stderr[-300:])
+    return works
+
+
 def test_precompute_claude_says_modules_run_with_dash_m():
-    # A4-02 doc half: only run.py and stages/ingest.py work as bare scripts (verified: every other
-    # stage/tool gives ModuleNotFoundError: precompute without -m from the repo root).
+    # A4-02 doc half, as a BEHAVIOUR pin (R64 MINOR-3): the modules the sentence names as also working
+    # as bare scripts must be exactly the ones that do, probed in a subprocess from a foreign cwd.
     p = _flat("precompute/CLAUDE.md")
     assert "python -m precompute.stages.X" in p and "python -m precompute.tools.X" in p
-    assert "repo root" in p and "only `run.py` and `stages/ingest.py`" in p
+    assert "repo root" in p and "No module named 'precompute'" in p
+    m = re.search(r"only (.+?) also work as bare scripts", p)
+    assert m, "sentence 'only <modules> also work as bare scripts' missing"
+    named = set(re.findall(r"`([\w/]+\.py)`", m.group(1)))
+    assert named == _bare_script_capable_modules(), (named, "update precompute/CLAUDE.md")
+
+
+def test_relative_path_semantics_documented_in_help_and_pipeline_md(monkeypatch, capsys):
+    # R63: relative --out-root/--video resolve against the CALLER's cwd (0.34.0); help + pipeline.md say so.
+    import sys
+    import pytest
+    monkeypatch.setattr(sys, "argv", ["run.py", "--help"])
+    with pytest.raises(SystemExit) as ei:
+        run.main()
+    assert ei.value.code == 0
+    h = " ".join(capsys.readouterr().out.split())
+    for flag in ("--out-root OUT_ROOT", "--video VIDEO"):
+        seg = h.split(flag)[-1].split(" --")[0]
+        assert "CALLER's cwd" in seg, (flag, seg)
+    assert "resolve against the CALLER's cwd" in _flat("docs/pipeline.md")
+    assert "CALLER's cwd" in _read("CHANGELOG.md").split("## [0.33.0]")[0]
 
 
 def test_version_and_changelog_agree_and_unreleased_is_empty():
@@ -309,6 +375,15 @@ def test_version_and_changelog_agree_and_unreleased_is_empty():
     unrel = c.split("## [Unreleased]")[1].split("\n## [")[0]
     assert unrel.strip() == "", "[Unreleased] must be empty after a release bump"
     assert tuple(int(x) for x in v.split(".")) >= (0, 34, 0), "T57 release bump to 0.34.0 missing"
-    if v == "0.34.0":
-        for t in ("T45", "T45c", "T45d", "T46", "T46b", "T47", "T53", "T49", "T50", "T20", "T55", "T18b", "T23", "T51"):
-            assert re.search(rf"\b{t}\b", c.split("## [0.33.0]")[0]), t
+    # R64 MINOR-2: pinned to the 0.34.0 SECTION whatever VERSION is now; every ticket + its sha.
+    sec = c.split("## [0.34.0]")[1].split("\n## [")[0]
+    for t in ("T45", "T45b", "T45c", "T45d", "T46", "T46b", "T47", "T53", "T49", "T50", "T20", "T55", "T18b",
+              "T23", "T51", "T56", "T57", "T58"):
+        assert re.search(rf"^- \*\*[^*]*\b{t}\b", sec, re.M), t  # a bullet, not a header mention
+    shas = re.findall(r"\b(T\d+[a-z]?) `([0-9a-f]{7})`", sec)
+    assert len(shas) >= 15, shas
+    if os.path.exists(os.path.join(REPO, ".git")):
+        import subprocess
+        for t, sha in shas:
+            r = subprocess.run(["git", "cat-file", "-e", f"{sha}^{{commit}}"], cwd=REPO, capture_output=True)
+            assert r.returncode == 0, f"{t} cites unknown commit {sha}"

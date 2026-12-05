@@ -56,7 +56,8 @@ def env(monkeypatch, tmp_path):
                               fixture=staticmethod(fixture), go=staticmethod(go)))
 
 
-def test_foreign_cwd_relative_out_root_lone_export_refused(env):
+def test_pin_foreign_cwd_relative_out_root_lone_export_refused(env):
+    # PIN (green on pre-T56 main too: the guard always looked at the caller's cwd); not an A4-01 reproducer.
     d = env.fixture("hero", relightable=True)
     before = _md5s(d)
     # relative path valid from env.root, caller cwd = env.root (NOT the repo root)
@@ -85,11 +86,30 @@ def test_foreign_cwd_relative_neutral_runs_child_with_absolute_path(env):
     assert all(not a.startswith("built") for a in argv)
 
 
-def test_all_assets_listing_uses_same_dir(env):
+def test_pin_all_assets_listing_guard_uses_caller_dir(env):
+    # PIN (green on pre-T56 main too): guard half only; the child half is the next test.
     d = env.fixture("hero", relightable=True)
     code = env.go(env.root, "--all-assets", "--stages", "export", "--out-root", "built")
     assert isinstance(code, str) and "refusing: [hero]" in code
     assert env.calls == [] and (d / "asset_env_sh.json").exists()
+
+
+def test_all_assets_neutral_child_argv_is_absolute_from_foreign_cwd(env):
+    """R63 M8: --all-assets must hand the CHILD the absolute built dir too (guard abs, child
+    relative reintroduced A4-01 on this path)."""
+    env.fixture("hero", relightable=False)
+    code = env.go(env.root, "--all-assets", "--stages", "export", "--out-root", "built")
+    assert code == 0
+    (argv,) = env.calls
+    built = os.path.join(str(env.out), "hero")
+    assert argv[argv.index("--in") + 1] == os.path.join(built, "train_base.ply")
+    assert argv[argv.index("--out") + 1] == os.path.join(built, "asset.vply")
+    assert all(not a.startswith("built") for a in argv)
+
+
+def test_whitespace_only_out_root_rejected(env):
+    code = env.go(env.root, "--asset", "hero", "--stages", "export", "--out-root", "  ")
+    assert isinstance(code, str) and "must not be empty" in code
 
 
 def test_neutral_bypass_unchanged(env):
@@ -118,7 +138,7 @@ def test_relative_video_resolved_against_caller_cwd(env):
 
 
 def test_guard_and_child_see_same_dir_from_foreign_cwd(env, monkeypatch):
-    """The A4-01 scenario: hero lives under REPO/built; caller (foreign cwd) passes the
+    """The TRUE A4-01 reproducer (red on pre-T56 main). The scenario: hero lives under REPO/built; caller (foreign cwd) passes the
     relative `built`. A child spawned with cwd=REPO resolves argv against REPO, so its
     resolved --out must be exactly the directory the guard inspected (the caller's)."""
     repo = env.root / "repo"

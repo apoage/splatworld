@@ -113,6 +113,8 @@ gaussians, ~21.7 dB held-out PSNR.
 > Note: `assets/built/pxl_144634/` is tracked and already holds committed outputs, so a
 > rebuild overwrites them (expected — you're reproducing them). To build into a scratch dir
 > instead and leave the tree clean, add `--out-root .smoke/built` (gitignored).
+>
+> Relative `--out-root` / `--video` paths resolve against the CALLER's cwd (changed in 0.34.0; before, the stage children resolved them against the repo root).
 
 > **Fresh clip (no raw workspace yet):** `run.py` fails fast if `assets/raw/<name>/`
 > is missing. Do the first extraction with the ingest module directly (it creates the

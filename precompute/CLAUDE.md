@@ -5,7 +5,7 @@ scripts; each writes a `metrics.json`. Runs in the `splat-relight` conda env (cu
 
 Run stage and tool modules from the repo root as `python -m precompute.stages.X` / `python -m precompute.tools.X`;
 only `run.py` and `stages/ingest.py` also work as bare scripts (every other module fails with
-`ModuleNotFoundError: precompute` when invoked as `python precompute/stages/X.py`).
+`ModuleNotFoundError: No module named 'precompute'` when invoked as `python precompute/stages/X.py`).
 
 | Path | What |
 |---|---|

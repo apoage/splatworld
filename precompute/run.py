@@ -250,10 +250,10 @@ def main():
     ap.add_argument("--trans-grass", type=float,
                     help="transmission: constant trans for grass (label 1) gaussians [0,1].")
     ap.add_argument("--out-root", default=None,
-                    help="write built outputs under <out-root>/<name>/ instead of "
-                         "assets/built/<name>/ (default). Lets smoke/CI runs land in a "
-                         "gitignored scratch dir without clobbering tracked metrics.")
-    ap.add_argument("--video", help="ingest: source clip (else discovered by asset token)")
+                    help="write built outputs under <out-root>/<name>/ instead of assets/built/<name>/ "
+                         "(default), e.g. a gitignored scratch dir for smoke/CI. A relative path "
+                         "resolves against the CALLER's cwd (changed in 0.34.0; was the repo root).")
+    ap.add_argument("--video", help="ingest: source clip (else found by asset token); relative path = CALLER's cwd")
     ap.add_argument("--fps", type=int, help="ingest: frame extraction rate (must be > 0)")
     # strict: unknown flags are a hard error (a typo must not silently become a
     # different experiment). argparse exits nonzero with a clear message.
@@ -278,7 +278,7 @@ def main():
                  f"pipeline order, each at most once: {','.join(STAGE_ORDER)}")
     # explicit None check (NOT `or`): --out-root "" must not silently fall back to
     # the TRACKED assets/built and dirty the tree — reject an empty string instead.
-    if args.out_root is not None and args.out_root == "":
+    if args.out_root is not None and args.out_root.strip() == "":
         sys.exit("--out-root must not be empty (omit it for the default assets/built)")
     # T56/A4-01: stage children run with cwd=REPO, so resolve every user path argument ONCE,
     # relative to the CALLER's cwd, and hand the absolute path to pre-checks AND children.

@@ -653,3 +653,24 @@ Slices T5–T38 (shas in `CHANGELOG.md` [0.33.0]). Decisions and lessons, record
   the `--steps/--fps <= 0` rejection is T18 `471c196` (not T15).
 - **Added to 0.33.0:** T37 `a8cc2b6` (`ply_loader_gate.gd`) and T36 `751dd33` (`godot/relight/tools/run_gates.sh`,
   six default gates incl. `ply_loader_gate`). CLAUDE.md Commands now lists both.
+
+## 2026-12-05 — orchestrated hardening run, round 2 (v0.34.0): conventions that now hold
+
+Slices T18b–T58 (shas in `CHANGELOG.md` [0.34.0]; `git log v0.33.0..HEAD`). Recorded once:
+
+- **Atomic publish everywhere (T45–T45d).** Every PLY/metrics writer goes through `ply_io`
+  `atomic_open` / `AtomicPublish`; a failed write no longer truncates the prior output. SIGTERM is
+  guarded (exit 143 re-raised before the decompose refusal branch).
+- **Finite-or-refuse (T46/T46b/T20/T55).** Gate flags cannot be disabled by NaN/Inf/bool; `train_base`
+  refuses non-finite parameters and zero-norm quaternions (rc 3, refused json).
+- **Refused ingest stops downstream (T18b).** `ingest_refused.json` marker, re-judged by
+  `guard_failures`; `--asset` refuses, `--all-assets` skips and lists.
+- **Path semantics (T56, A4-01).** `run.py` resolves `--out-root` / `--video` ONCE against the CALLER's
+  cwd to absolute paths; the overwrite guard and the stage children (cwd = repo root) see the same
+  directory. Behaviour change: a relative path previously resolved against the repo root in the
+  children. No documented invocation breaks (T58 states it in `--help` and `pipeline.md`).
+- **Docs truth.** Tracked files must not cite untracked `orch/<path>` files (scanned by test);
+  `python -m precompute.stages.X` is the stage invocation, with the bare-script modules derived by a
+  behaviour test (T57/T58).
+- **PLUGIN DIFF rule.** NO GDGS diffs this run (`git diff v0.33.0 HEAD -- godot/addons` empty); no
+  schema change (still `splat_relight_schema 2`). No tag is cut by workers.
