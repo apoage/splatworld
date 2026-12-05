@@ -254,3 +254,61 @@ def test_ply_io_and_carpet_comments_are_not_overclaims():
     # the comment claims about the exceptions are true:
     assert 'open(' in _read("precompute/stages/ingest.py")
     assert "metrics_clean.json" in _read("precompute/tools/clean_relight.py")
+
+
+def test_no_tracked_doc_cites_untracked_orch_paths():
+    # A4-03: orch/ is untracked, so a tracked doc/source citing orch/<path> is a dead pointer.
+    import subprocess
+    files = subprocess.run(["git", "ls-files"], cwd=REPO, capture_output=True, text=True, check=True).stdout.split("\n")
+    tracked = {f for f in files if f}
+    assert not any(f.startswith("orch/") for f in tracked), "orch/ must stay untracked"
+    pat = re.compile(r"(?<![\w/.-])orch/[\w.-]+")
+    bad = []
+    for rel in sorted(tracked):
+        if not rel.endswith((".md", ".py", ".sh", ".gd", ".json", ".txt")) or rel == "precompute/tests/test_docs_truth.py":
+            continue
+        p = os.path.join(REPO, rel)
+        if not os.path.isfile(p):
+            continue
+        try:
+            txt = open(p, encoding="utf-8").read()
+        except UnicodeDecodeError:
+            continue
+        for m in pat.finditer(txt):
+            # historical prose in CHANGELOG/decisions/lore/tasks may name the orchestration dir; a
+            # cited FILE path (orch/<dir>/<file>) is what dangles.
+            if txt[m.end():m.end() + 1] == "/" or "." in m.group(0).split("/")[-1]:
+                bad.append(f"{rel}: {m.group(0)}")
+    assert not bad, f"tracked files cite untracked orch/ paths: {bad}"
+
+
+def test_gate_matrix_inlines_the_t38_mutation_evidence():
+    g = _flat("docs/gate-matrix.md")
+    assert "orch/handbacks" not in g
+    for needle in ("test_decompose_frozen_albedo_finalize_gate_fires", "test_label_min_classes_alone_fires",
+                   "test_label_max_class_frac_alone_fires", "test_ingest_main_wiring_calls_finalize_unconditionally"):
+        assert needle in g, needle
+    for name in ("test_decompose_frozen_albedo_finalize_gate_fires", "test_label_min_classes_alone_fires",
+                 "test_label_max_class_frac_alone_fires"):
+        assert f"def {name}" in _read("precompute/tests/test_gate_closure.py")
+
+
+def test_precompute_claude_says_modules_run_with_dash_m():
+    # A4-02 doc half: only run.py and stages/ingest.py work as bare scripts (verified: every other
+    # stage/tool gives ModuleNotFoundError: precompute without -m from the repo root).
+    p = _flat("precompute/CLAUDE.md")
+    assert "python -m precompute.stages.X" in p and "python -m precompute.tools.X" in p
+    assert "repo root" in p and "only `run.py` and `stages/ingest.py`" in p
+
+
+def test_version_and_changelog_agree_and_unreleased_is_empty():
+    v = _read("VERSION").strip()
+    c = _read("CHANGELOG.md")
+    heads = re.findall(r"^## \[(\d+\.\d+\.\d+)\]", c, re.M)
+    assert heads and heads[0] == v, (v, heads[:2])
+    unrel = c.split("## [Unreleased]")[1].split("\n## [")[0]
+    assert unrel.strip() == "", "[Unreleased] must be empty after a release bump"
+    assert tuple(int(x) for x in v.split(".")) >= (0, 34, 0), "T57 release bump to 0.34.0 missing"
+    if v == "0.34.0":
+        for t in ("T45", "T45c", "T45d", "T46", "T46b", "T47", "T53", "T49", "T50", "T20", "T55", "T18b", "T23", "T51"):
+            assert re.search(rf"\b{t}\b", c.split("## [0.33.0]")[0]), t

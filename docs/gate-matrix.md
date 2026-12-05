@@ -20,11 +20,23 @@ refused file and leaves any prior `train_base.ply` untouched. `ingest` itself, w
 that `train_base`, `run.py --asset` and `run.py --all-assets` re-judge via `refusal_reason`.
 
 **What the tests column pins:** it pins gate-for-gate the gates that were mutation-tested (R33's 17 mutations + T38's closures:
-each of those gates, mutated off ALONE, turns the named test red — table in `orch/handbacks/T38-gate-matrix-closure.md`).
+each of those gates, mutated off ALONE, turns the named test red — T38's four closures are tabulated below; R33's 17
+mutations are not re-listed here).
 Other listed gate keys are covered at stage granularity only (the stage has ≥1 refusing test); they are not individually
 mutation-proven. The checker (`test_gate_matrix.py`) requires each named
 test to CALL the stage (`precompute.stages.<stage>` module alias, `finalize*` or `check_gates`, directly or through a
 same-file helper) and to assert a refusal (`pytest.raises(SystemExit…)` or an `rc`/`returncode` `!=` comparison).
+
+T38 closure evidence (each gate mutated off alone with `sed`, `precompute/tests/test_gate_closure.py` run, file restored with `git checkout --`):
+
+| gate mutated alone | result |
+|---|---|
+| decompose `albedo_std` frozen-albedo check -> `if False:` | RED `test_decompose_frozen_albedo_finalize_gate_fires` (1 failed, 3 passed) |
+| label `n_classes < min_classes` -> `if False:` | RED `test_label_min_classes_alone_fires` |
+| label `max_frac > max_class_frac` -> `if False:` | RED `test_label_max_class_frac_alone_fires` |
+| ingest `main` `finalize(...)` -> `pass` | RED `test_ingest_main_wiring_calls_finalize_unconditionally` (structural test; not in the tests column because it does not call the stage) |
+
+Controls inside those tests: frozen-albedo passes with a real `albedo_std`; the `max_class_frac` data passes with `--max-class-frac 1.0`.
 
 Row format: stage in backticks | gate keys/conditions | exit/refusal convention | tests (`file::name`, comma-separated) | mutation that must redden.
 

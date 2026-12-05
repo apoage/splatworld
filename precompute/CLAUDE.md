@@ -3,6 +3,10 @@
 Turns raw multi-view images into a built relightable asset. Stages are resumable CLI
 scripts; each writes a `metrics.json`. Runs in the `splat-relight` conda env (cu124, sm_86).
 
+Run stage and tool modules from the repo root as `python -m precompute.stages.X` / `python -m precompute.tools.X`;
+only `run.py` and `stages/ingest.py` also work as bare scripts (every other module fails with
+`ModuleNotFoundError: precompute` when invoked as `python precompute/stages/X.py`).
+
 | Path | What |
 |---|---|
 | `core/schema.py` | THE schema contract (`splat_relight_schema`). Field list + version + labels. |

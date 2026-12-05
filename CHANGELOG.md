@@ -5,6 +5,20 @@ All notable changes. Versions are bumped by the dark-factory release ritual
 
 ## [Unreleased]
 
+## [0.34.0] — 2026-12-05
+Orchestrated hardening run, round 2: every merged slice since 0.33.0 (T18b–T55). Fail-closed and
+docs-truth work; no GDGS plugin diffs, no schema change, no new runtime features. Strict gate (all REQUIRE_* flags set): pytest 725 passed, 0 skipped.
+
+- **T45 `bc79b4d`, T45b `683eb57`, T45c `0cd3992`, T45d `332d1cf`:** atomic publish for every PLY/metrics writer (`ply_io` `atomic_open` / `AtomicPublish`): `label`/`transmission`/`export`/`decompose` no longer truncate prior outputs on a failed write; stale-tmp reaper (dead pids only), single staging tmp, atomic refusal files, dir fsync; SIGTERM guard (RLock, deadlock fix, redelivered/deferred SIGTERM no longer lost, exit 143 re-raised before the decompose refusal branch).
+- **T46 `1a6932d`, T46b `62b853d`:** `decompose` gates cannot be disabled by NaN/Inf/bool flags (`finite_float`, baseline psnr guard, NaN-proof budget and sign gates, `min_domain_neighbors` NaN guard); `run.py` rejects bad flags before any stage.
+- **T47 `3220ac4`, T53 `5f3a2a8`:** docs-truth rounds 2 and 3 — fresh-clip recipe, gate-matrix and `CLAUDE.md` for the ingest refusal marker and the `train_base` finite gate, derived Godot/decompose citations, comment overclaims fixed.
+- **T49 `30c0c44`, T50 `be40290`:** Godot hygiene — non-vacuous `ply_loader_gate` needles, 0-vertex refusal, dead `has_label` removed, gate scratch files under `user://` PID-scoped and cleaned up, gate `.uid` files tracked.
+- **T20 `d6aff30`, T55 `8a1cbc3`:** finite-geometry gates — `vanilla_to_relight` input gate, `write_standard_3dgs_ply` zero-norm/non-finite quaternion refusal, typed `train_base` numeric flags; `train_base` refuses non-finite xyz/scale/rot/opacity/sh and zero-norm quaternions before publishing (rc 3, refused json).
+- **T18b `19fbd21`:** a refused `ingest` stops downstream — atomic `ingest_refused.json` marker, shared `guard_failures` re-judging metrics content (fail closed); `run.py --asset` refuses, `--all-assets` skips and lists; `train_base` entry check.
+- **T23 `9ceeb69`:** `smoke.sh` build gate (stage 3b) loads the exported scratch `asset.vply` through the strict relight importer.
+- **T51 `181dbe6`:** `run.py` works as a standalone script (repo root on `sys.path` before the in-process ingest refusal import).
+- **T57:** release hygiene — `gate-matrix.md` no longer cites the untracked `orch/` hand-back (T38 evidence table inlined), `precompute/CLAUDE.md` states modules run via `python -m precompute.stages.X` / `precompute.tools.X`; pinned by `test_docs_truth.py`.
+
 ## [0.33.0] — 2026-12-04
 Orchestrated hardening run: every merged slice since 0.32.1 (T5–T38). Test-gate and fail-closed
 work only; no GDGS plugin diffs, no schema change, no new runtime features. Strict gate (all
