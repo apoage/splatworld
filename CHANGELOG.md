@@ -5,12 +5,14 @@ All notable changes. Versions are bumped by the dark-factory release ritual
 
 ## [Unreleased]
 
+- **T64:** release-record truth + emission gate + baseline path. `clean_relight` output gate now refuses non-finite and negative `emission` (A5-08; before, NaN/-5 emission passed rc 0 despite the docstring); `decompose` reads its baseline metrics beside `--in` (where `refresh_baseline` and `train_base` write it, not beside `--out`) and refuses BEFORE optimizing when the baseline is missing (A5-11); the 0.34.0 "atomic for every PLY/metrics writer" claim reworded to what is true, pinned by an allow-list AST scan of plain `open(...,"w")` writers (A5-07); `relight_pass.gd` cite derived (A5-09).
+
 ## [0.34.0] — 2026-12-05
 Orchestrated hardening run, round 2: every merged slice since 0.33.0 (T18b–T58). Fail-closed
 and docs-truth work; no GDGS plugin diffs, no schema change, no new runtime features. Strict gate
 (all REQUIRE_* flags set): pytest 737 passed, 0 skipped.
 
-- **T45 `bc79b4d`, T45b `683eb57`, T45c `0cd3992`, T45d `332d1cf`:** atomic publish for every PLY/metrics writer (`ply_io` `atomic_open` / `AtomicPublish`): `label`/`transmission`/`export`/`decompose` no longer truncate prior outputs on a failed write; stale-tmp reaper (dead pids only), single staging tmp, atomic refusal files, dir fsync; SIGTERM guard (RLock, deadlock fix, redelivered/deferred SIGTERM no longer lost, exit 143 re-raised before the decompose refusal branch).
+- **T45 `bc79b4d`, T45b `683eb57`, T45c `0cd3992`, T45d `332d1cf`:** atomic publish for the writers routed through `ply_io` (`atomic_open` / `AtomicPublish`): `label`/`transmission`/`export`/`decompose` no longer truncate prior outputs on a failed write; stale-tmp reaper (dead pids only), single staging tmp, dir fsync; the `ingest_refused.json` marker and the `train_base`/`refresh_baseline` ply+metrics publishes use their own tmp+`os.replace`. NOT atomic (plain `open(...,"w")`): `metrics_ingest.json`, `metrics_clean.json` and the `train_base`/`refresh_baseline` refused jsons (correction: `docs/decisions.md` 2026-12-06 entry); SIGTERM guard (RLock, deadlock fix, redelivered/deferred SIGTERM no longer lost, exit 143 re-raised before the decompose refusal branch).
 - **T46 `1a6932d`, T46b `62b853d`:** `decompose` gates cannot be disabled by NaN/Inf/bool flags (`finite_float`, baseline psnr guard, NaN-proof budget and sign gates, `min_domain_neighbors` NaN guard); `run.py` rejects bad flags before any stage.
 - **T47 `3220ac4`, T53 `5f3a2a8`:** docs-truth rounds 2 and 3 — fresh-clip recipe, gate-matrix and `CLAUDE.md` for the ingest refusal marker and the `train_base` finite gate, derived Godot/decompose citations, comment overclaims fixed.
 - **T49 `30c0c44`, T50 `be40290`:** Godot hygiene — non-vacuous `ply_loader_gate` needles, 0-vertex refusal, dead `has_label` removed, gate scratch files under `user://` PID-scoped and cleaned up, gate `.uid` files tracked.
@@ -347,7 +349,7 @@ inline, and the first-cut claims should not be read as history.
   `SCHEMA_VERSION`); runtime-shading pseudocode appends `color += emission  # v2: unlit additive,
   0 today` (matches `relight.glsl:241`, applied after the direct+back+ambient sum, RAW-mode-safe).
 - **`godot/CLAUDE.md`:** relight material buffer corrected `48 B` → `64 B/splat, schema v2` with
-  emission as the 4th vec4 (matches `relight_pass.gd:164` `pc * 64` stride assert); the 3rd vec4
+  emission as the 4th vec4 (matches `relight_pass.gd:165` `pc * 64` stride assert); the 3rd vec4
   relabeled `world-pos` → `object-space-centered-pos` (world position is reconstructed per-instance
   from the model matrix — which is precisely why the buffer is shareable per unique resource;
   judge-caught pre-existing mislabel on the same line); compute-pass input prose now lists

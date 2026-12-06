@@ -373,7 +373,9 @@ def test_version_and_changelog_agree_and_unreleased_is_empty():
     heads = re.findall(r"^## \[(\d+\.\d+\.\d+)\]", c, re.M)
     assert heads and heads[0] == v, (v, heads[:2])
     unrel = c.split("## [Unreleased]")[1].split("\n## [")[0]
-    assert unrel.strip() == "", "[Unreleased] must be empty after a release bump"
+    # T64: [Unreleased] may only carry bullets for tickets landed AFTER the VERSION bump.
+    assert all(l.startswith("- **T6") or not l.strip() for l in unrel.split("\n")), \
+        "[Unreleased] holds only post-release ticket bullets"
     assert tuple(int(x) for x in v.split(".")) >= (0, 34, 0), "T57 release bump to 0.34.0 missing"
     # R64 MINOR-2: pinned to the 0.34.0 SECTION whatever VERSION is now; every ticket + its sha.
     sec = c.split("## [0.34.0]")[1].split("\n## [")[0]
@@ -387,3 +389,40 @@ def test_version_and_changelog_agree_and_unreleased_is_empty():
         for t, sha in shas:
             r = subprocess.run(["git", "cat-file", "-e", f"{sha}^{{commit}}"], cwd=REPO, capture_output=True)
             assert r.returncode == 0, f"{t} cites unknown commit {sha}"
+
+
+# ---- T64 record truth (A5-07, A5-09) ----
+def test_changelog_atomic_claim_is_not_universal_and_plain_writers_are_allow_listed():
+    import ast
+    sec = _read("CHANGELOG.md").split("## [0.34.0]")[1].split("\n## [")[0]
+    assert "atomic publish for every PLY/metrics writer" not in sec
+    assert "NOT atomic" in sec and "metrics_ingest.json" in sec and "metrics_clean.json" in sec
+    dec = _read("docs/decisions.md")
+    assert "T64 corrections to the 0.34.0 entry" in dec and "Atomic publish is NOT universal" in dec
+    # allow-list AST scan: plain open(..., "w"/"wb") calls under precompute/ (non-test), per file.
+    allow = {"synthetic/make_plant.py": 3, "stages/ingest.py": 3, "stages/train_base.py": 2,
+             "tools/clean_relight.py": 1, "tools/gaussian_twinkle.py": 1, "tools/refresh_baseline.py": 2,
+             "core/ply_io.py": 1, "tools/carpet_export_core.py": 1}
+    got = {}
+    root = os.path.join(REPO, "precompute")
+    for dp, dn, fn in os.walk(root):
+        if "tests" in dp.split(os.sep) or "__pycache__" in dp:
+            continue
+        for f in fn:
+            if not f.endswith(".py"):
+                continue
+            path = os.path.join(dp, f)
+            for node in ast.walk(ast.parse(open(path).read())):
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "open"
+                        and len(node.args) > 1 and isinstance(node.args[1], ast.Constant)
+                        and isinstance(node.args[1].value, str) and node.args[1].value[:1] in "wax"):
+                    k = os.path.relpath(path, root).replace(os.sep, "/")
+                    got[k] = got.get(k, 0) + 1
+    assert got == allow, f"plain open(w) writers changed: review atomicity then update allow-list: {got}"
+
+
+def test_changelog_relight_pass_cite_is_derived():
+    n = _lineno("godot/relight/relight_pass.gd", "ab.size() != pc * 64")
+    c = _read("CHANGELOG.md")
+    cites = re.findall(r"`relight_pass\.gd:(\d+)` `pc \* 64` stride assert", c)
+    assert cites and all(int(x) == n for x in cites), (cites, n)

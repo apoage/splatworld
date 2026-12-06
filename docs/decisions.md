@@ -674,3 +674,24 @@ Slices T18b–T58 (shas in `CHANGELOG.md` [0.34.0]; `git log v0.33.0..HEAD`). Re
   behaviour test (T57/T58).
 - **PLUGIN DIFF rule.** NO GDGS diffs this run (`git diff v0.33.0 HEAD -- godot/addons` empty); no
   schema change (still `splat_relight_schema 2`). No tag is cut by workers.
+
+## 2026-12-06 — T64 corrections to the 0.34.0 entry (append-only; old lines above stay as written)
+- **Atomic publish is NOT universal.** The 2026-12-05 entry ("Every PLY/metrics writer goes through `ply_io`
+  `atomic_open` / `AtomicPublish`") and the `CHANGELOG.md` 0.34.0 T45 line overclaimed. True: writers routed
+  through `ply_io` (`label`/`transmission`/`export`/`decompose` outputs) are atomic; `ingest_refused.json`
+  and the `train_base`/`refresh_baseline` ply+metrics publishes use their own tmp+`os.replace`. Plain
+  non-atomic `open(...,"w")`: `metrics_ingest.json` (`ingest.py`), `metrics_clean.json` (`clean_relight.py`),
+  and the `train_base`/`refresh_baseline` refused jsons (as `ply_io.py` already noted). Decision: reword, do
+  not convert (ingest/train_base are outside this slice); `test_docs_truth` pins an allow-list of plain
+  writers so a new one is a conscious edit. CHANGELOG reworded in place (minimal).
+- **clean_relight emission gate (A5-08).** `gate_output` now checks emission finite and >= 0 (upper unbounded,
+  schema v2); before, NaN/negative emission was written with rc 0. `export` already validates emission via
+  `validate_ranges`; `transmission` passes it through unchanged.
+- **decompose baseline location (A5-11).** The baseline `metrics_<in-stem>.json` is resolved BESIDE `--in`
+  (the location `refresh_baseline` and `train_base` write), absolute from the caller's cwd; previously
+  decompose looked beside `--out`. `baseline_metrics_path(inp)` lost its `out_dir` argument. A missing
+  baseline now refuses before the optimization (was: after it). Same-dir invocations (all of `run.py`) behave
+  identically.
+- **Citation drift (A5-09).** `CHANGELOG.md` `relight_pass.gd:164` -> `:165` (derived by test). Remaining drifted
+  cites live in `godot/` and `carpet_export_core.py`/its test (outside T64 scope; carried).
+

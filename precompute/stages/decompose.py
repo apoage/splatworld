@@ -491,7 +491,7 @@ def held_out_psnr(shaded, gt, mask):
     return psnr_full, psnr_masked
 
 
-def baseline_metrics_path(inp, out_dir):
+def baseline_metrics_path(inp):
     """Path to the train_base baseline metrics json for the `--in` cloud this run
     decomposes. The name TRACKS the --in stem so a SuperSplat-cleaned re-decompose
     (`--in train_base_clean.ply`) reads its OWN refreshed baseline
@@ -499,9 +499,26 @@ def baseline_metrics_path(inp, out_dir):
     the original full-cloud `metrics_train_base.json` — whose count would never match
     the smaller cleaned cloud and would (correctly) trip the 48k-clobber guard.
 
-    `--in train_base.ply` -> `metrics_train_base.json` (unchanged from before)."""
-    stem = os.path.splitext(os.path.basename(inp))[0]
-    return os.path.join(out_dir, f"metrics_{stem}.json")
+    `--in train_base.ply` -> `metrics_train_base.json` (unchanged from before).
+
+    T64 (A5-11): the baseline lives BESIDE `--in` (absolute, caller's cwd) — the one place
+    `tools/refresh_baseline.py` and `train_base` write it — NOT beside `--out`."""
+    ap_ = os.path.abspath(inp)
+    stem = os.path.splitext(os.path.basename(ap_))[0]
+    return os.path.join(os.path.dirname(ap_), f"metrics_{stem}.json")
+
+
+def resolve_baseline_psnr(inp, n_gaussians_loaded, min_psnr_drop):
+    """Baseline path + 48k-clobber-verified PSNR, refusing EARLY (before the optimization)
+    when the always-on budget gate is active but the baseline is missing (T64, A5-11)."""
+    path = baseline_metrics_path(inp)
+    psnr = read_verified_baseline_psnr(path, n_gaussians_loaded)
+    if psnr is None and min_psnr_drop is not None:
+        raise SystemExit(
+            f"[decompose] FATAL: train_base baseline metrics missing/unreadable at {path} "
+            "(expected beside --in); run precompute/tools/refresh_baseline.py for this cloud "
+            "first — refusing to optimize against a gate that cannot run")
+    return psnr
 
 
 def read_verified_baseline_psnr(tb_metrics_path, n_gaussians_loaded):
@@ -828,8 +845,8 @@ def main():
     # the whole optimization) on the 48k-clobber divergence class. The baseline name
     # tracks the --in stem (baseline_metrics_path), so a cleaned re-decompose reads its
     # refreshed metrics_<stem>.json, not the original full-cloud baseline.
-    tb_metrics_path = baseline_metrics_path(args.inp, out_dir)
-    tb_psnr = read_verified_baseline_psnr(tb_metrics_path, N)
+    tb_metrics_path = baseline_metrics_path(args.inp)
+    tb_psnr = resolve_baseline_psnr(args.inp, N, args.min_psnr_drop)
     means = torch.tensor(g["xyz"], device=dev)
     quats = torch.tensor(g["rot"], device=dev)
     scales = torch.exp(torch.tensor(g["scale"], device=dev))

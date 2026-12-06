@@ -251,6 +251,8 @@ def gate_output(g: ply_io.AssetGaussians) -> list[str]:
               "albedo": g.albedo, "normal": g.normal, "rough": g.rough, "trans": g.trans}
     if g.basis is not None:
         arrays["basis"] = g.basis
+    if g.emission is not None:
+        arrays["emission"] = g.emission
     for name, a in arrays.items():
         a = np.asarray(a)
         if a.size and not np.isfinite(a).all():
@@ -259,6 +261,9 @@ def gate_output(g: ply_io.AssetGaussians) -> list[str]:
     problems += schema.validate_ranges({
         "albedo_r": g.albedo[:, 0], "albedo_g": g.albedo[:, 1], "albedo_b": g.albedo[:, 2],
         "rough": g.rough, "trans": g.trans, "opacity": g.opacity,
+        **({} if g.emission is None else {
+            "emission_r": g.emission[:, 0], "emission_g": g.emission[:, 1],
+            "emission_b": g.emission[:, 2]}),   # lower-bounded 0, upper unbounded
     }, albedo_max=_ALBEDO_MAX)
 
     if g.count:

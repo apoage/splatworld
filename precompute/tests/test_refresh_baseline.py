@@ -41,9 +41,9 @@ def test_baseline_metrics_path_tracks_in_stem(tmp_path):
     keeps metrics_train_base.json (unchanged behaviour) while a cleaned re-decompose reads
     its own metrics_train_base_clean.json. Would fail if the path stayed hardcoded."""
     out_dir = str(tmp_path)
-    assert D.baseline_metrics_path(os.path.join(out_dir, "train_base.ply"), out_dir) == \
+    assert D.baseline_metrics_path(os.path.join(out_dir, "train_base.ply")) == \
         os.path.join(out_dir, "metrics_train_base.json")
-    assert D.baseline_metrics_path(os.path.join(out_dir, "train_base_clean.ply"), out_dir) == \
+    assert D.baseline_metrics_path(os.path.join(out_dir, "train_base_clean.ply")) == \
         os.path.join(out_dir, "metrics_train_base_clean.json")
 
 
@@ -259,3 +259,57 @@ def test_decompose_refuses_non_numeric_or_bool_n_gaussians(tmp_path):
             D.read_verified_baseline_psnr(str(p), 1)
     p.write_text('{"n_gaussians": 7, "psnr_heldout_db": 20.0}')
     assert D.read_verified_baseline_psnr(str(p), 7) == 20.0
+
+
+# --- A5-11 (T64): ONE baseline location -- beside --in -- for refresh_baseline AND decompose ---
+def _refresh_into_default(clean_ply, n, psnr=24.0, cwd_rel=False):
+    lv, hp = _stub_views_and_psnr(psnr)
+    out = None
+    RB_out = os.path.join(os.path.dirname(os.path.abspath(str(clean_ply))),
+                          "metrics_" + os.path.splitext(os.path.basename(str(clean_ply)))[0] + ".json")
+    RB.refresh_baseline(str(clean_ply), "S", "I", RB_out, test_every=8, gpu=0,
+                        _load_views=lv, _heldout_psnr=hp)
+    return RB_out
+
+
+def test_decompose_finds_refresh_baseline_output_with_split_in_out_dirs(tmp_path):
+    """--in and --out in DIFFERENT dirs: the baseline refresh_baseline wrote beside --in is the
+    one decompose resolves (before T64 decompose looked beside --out and missed / mis-read it)."""
+    in_dir = tmp_path / "in"
+    in_dir.mkdir()
+    clean_ply = in_dir / "train_base_clean.ply"
+    _write_tiny_standard_ply(clean_ply, 7)
+    written = _refresh_into_default(clean_ply, 7)
+    assert D.baseline_metrics_path(str(clean_ply)) == written
+    assert D.resolve_baseline_psnr(str(clean_ply), 7, 1.5) == 24.0
+
+
+def test_baseline_resolution_is_cwd_independent_for_relative_in(tmp_path, monkeypatch):
+    in_dir = tmp_path / "in"
+    in_dir.mkdir()
+    clean_ply = in_dir / "train_base_clean.ply"
+    _write_tiny_standard_ply(clean_ply, 7)
+    written = _refresh_into_default(clean_ply, 7)
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    monkeypatch.chdir(tmp_path)
+    rel = os.path.join("in", "train_base_clean.ply")
+    assert D.baseline_metrics_path(rel) == written       # absolute, from the caller's cwd
+    monkeypatch.chdir(other)
+    assert D.baseline_metrics_path(str(clean_ply)) == written
+
+
+def test_missing_baseline_refuses_early_naming_the_path(tmp_path):
+    import pytest
+    in_dir = tmp_path / "in"
+    in_dir.mkdir()
+    clean_ply = in_dir / "train_base_clean.ply"
+    _write_tiny_standard_ply(clean_ply, 7)
+    # a decoy beside a (different) --out dir must NOT satisfy the lookup
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    (out_dir / "metrics_train_base_clean.json").write_text(json.dumps({"n_gaussians": 7, "psnr_heldout_db": 99.0}))
+    with pytest.raises(SystemExit, match=r"baseline.*missing.*metrics_train_base_clean\.json.*refresh_baseline"):
+        D.resolve_baseline_psnr(str(clean_ply), 7, 1.5)
+    # gate disabled (min_psnr_drop None): no baseline needed, no refusal
+    assert D.resolve_baseline_psnr(str(clean_ply), 7, None) is None

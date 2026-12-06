@@ -233,7 +233,7 @@ def main():
     ap.add_argument("--images", required=True, help="undistorted images dir")
     ap.add_argument("--out", default=None,
                     help="output metrics json. Default: metrics_<in-stem>.json beside --in "
-                         "(the name decompose.baseline_metrics_path derives).")
+                         "(the path decompose.baseline_metrics_path derives: name AND directory).")
     ap.add_argument("--test-every", dest="test_every", type=int, default=8,
                     help="held-out cadence: view i is a test view iff i %% test_every == 0 "
                          "(default 8, matches train_base/decompose).")

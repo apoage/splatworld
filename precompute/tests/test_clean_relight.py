@@ -296,3 +296,29 @@ def test_metrics_custom_path(tmp_path, monkeypatch):
     clean.main()
     assert mpath.exists()
     assert not (tmp_path / "metrics_clean.json").exists()
+
+
+# --- A5-08 (T64): the output gate covers emission (lower-bounded 0, upper unbounded) ---
+@pytest.mark.parametrize("bad", [np.nan, -0.5, np.inf, -np.inf])
+def test_emission_gate_refuses_bad_values_and_writes_nothing(tmp_path, monkeypatch, bad):
+    g = _synthetic(n=8)
+    g.emission = np.zeros((8, 3), np.float32)
+    g.emission[3, 1] = bad
+    inp = _write(tmp_path, g)
+    out = tmp_path / "out.relightply"
+    monkeypatch.setattr(sys, "argv", ["clean_relight", "--in", str(inp), "--out", str(out)])
+    with pytest.raises(SystemExit) as ei:
+        clean.main()
+    assert "emission" in str(ei.value)
+    assert not out.exists()
+    assert not (tmp_path / "metrics_clean.json").exists()
+
+
+def test_emission_valid_zero_and_large_passes_byte_identical(tmp_path, monkeypatch):
+    g = _synthetic(n=8)
+    g.emission = np.zeros((8, 3), np.float32)
+    g.emission[2] = [0.0, 7.5, 1000.0]                  # upper UNBOUNDED
+    inp = _write(tmp_path, g)
+    out = _run(tmp_path, inp, monkeypatch)
+    assert out.read_bytes() == inp.read_bytes()
+    assert clean.gate_output(ply_io.read_asset_ply(str(out))) == []
