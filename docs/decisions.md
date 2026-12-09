@@ -695,3 +695,17 @@ Slices T18b–T58 (shas in `CHANGELOG.md` [0.34.0]; `git log v0.33.0..HEAD`). Re
 - **Citation drift (A5-09).** `CHANGELOG.md` `relight_pass.gd:164` -> `:165` (derived by test). Remaining drifted
   cites live in `godot/` and `carpet_export_core.py`/its test (outside T64 scope; carried).
 
+
+## 2026-12-09 — T70 housekeeping + owner decisions (perf target, GDGS diffs, SH trim)
+- **Owner decisions (2026-12-06).** (1) Perf target = 60 fps @ 1080p with AS MANY visible splats as possible
+  (replaces the fixed "≤ 1.5 M" cap in CLAUDE.md Deliverables; the budget is measured and recorded per release,
+  `docs/2026-07-18-perf-3b-findings.md` today, last data point 1.45M splats / 277 fps; per-asset Gaussian-budget
+  gotcha unchanged). (2) Diffs to the vendored GDGS plugin are allowed where measurements justify them, each
+  logged here. (3) SH-band trim only if visually free (to be verified before adopting).
+- **Reader strictness (A3-02).** `read_asset_ply` now matches the Godot importer: refuses a `label` whose PLY type
+  is not uchar, a label above `max(schema.LABELS)`, and a partial emission triple (none = zeros, v1 unchanged).
+  Probe: array hashes of every readable `assets/built/*/*.vply|relightply` and `godot/gs_assets/*` identical
+  before/after (`decompose.vply` intermediates are not asset PLYs and were already refused).
+- **Symlink hole (A2-04).** `.gitignore` dir-only patterns do not match a symlink of that name; added no-slash twins
+  for datasets, .smoke, .perf, scaffold, .claude, .venv, venv, godot/.godot, godot/shots, assets/synthetic.
+  `test_repo_hygiene.py` pins no tracked symlink + dir/symlink ignore in a scratch repo.

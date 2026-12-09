@@ -585,7 +585,12 @@ def write_asset_ply(path: str, g: AssetGaussians) -> None:
 
 
 # --- extended asset: read -----------------------------------------------------
-def read_asset_ply(path: str) -> AssetGaussians:
+def read_asset_ply(path: str, *, strict_label_range: bool = False) -> AssetGaussians:
+    """Read an extended asset PLY. `label` must be PLY uchar and the emission triple
+    all-or-none (always enforced, mirrors the Godot importer). `strict_label_range=True`
+    also refuses a label > max(schema.LABELS); it defaults OFF because the transmission
+    stage owns its own out-of-schema gate (SystemExit "out-of-schema", pinned by
+    test_transmission) and must still see such labels to report it. T70 open question."""
     arr, names, comments = _read_structured(path)
     # provenance gate: this must be one of OUR extended assets, at OUR schema
     # version. A foreign / version-mismatched PLY must fail loudly, not load
@@ -607,10 +612,26 @@ def read_asset_ply(path: str) -> AssetGaussians:
     # OPTIONAL emission columns (mirror the decompose `label` optional-column pattern):
     # present in v2 files, absent in v1 -> default to zeros so v1 assets still load.
     _EMISSION_COLS = ("emission_r", "emission_g", "emission_b")
-    if all(c in names for c in _EMISSION_COLS):
+    # All-or-none (mirrors relight_ply_loader.gd): a PARTIAL triple is refused, never zero-filled.
+    _present = [c for c in _EMISSION_COLS if c in names]
+    if len(_present) == 3:
         emission = col(*_EMISSION_COLS)
-    else:
+    elif not _present:
         emission = np.zeros((int(arr.shape[0]), 3), np.float32)
+    else:
+        _missing = [c for c in _EMISSION_COLS if c not in names]
+        raise ValueError(
+            f"{path}: partial emission columns, missing '{_missing[0]}' "
+            f"(emission_r/g/b are all-or-none)")
+    # `label` must be a PLY uchar (u8) and within the schema enum (mirrors the Godot importer):
+    # a float/int label was silently wrapped by .astype(uint8) (300.7 -> 44).
+    if arr.dtype["label"] != np.dtype("u1"):
+        raise ValueError(
+            f"{path}: property 'label' has PLY dtype {arr.dtype['label'].str!r}, expected uchar (uint8)")
+    if strict_label_range and arr.shape[0] and int(arr["label"].max()) > max(schema.LABELS):
+        raise ValueError(
+            f"{path}: property 'label' out of range: max {int(arr['label'].max())} "
+            f"> {max(schema.LABELS)} (schema.LABELS)")
     basis = None
     if n_basis:
         basis = np.stack(

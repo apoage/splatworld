@@ -31,7 +31,7 @@ config in `.dark-factory/config.json`.
    (extended schema below) + metrics. One command rebuilds an asset end to end.
 2. `godot/` — demo project: a ground carpet of instanced foliage splat blocks +
    a few mesh objects, one orbiting directional light, UI toggles for
-   **raw/relit** and **transmission on/off**. Target 60 fps @ 1080p, ≤ 1.5 M visible splats.
+   **raw/relit** and **transmission on/off**. Target 60 fps @ 1080p with as many visible splats as possible; the measured budget is recorded per release in docs (`docs/2026-07-18-perf-3b-findings.md` today; last measured data point 1.45M splats at 277 fps, July).
 
 Non-goals (do not build): close-up hero foliage, mirror/sharp reflections, scene-scale
 reconstruction, a splat rasterizer from scratch, any per-frame neural shading.

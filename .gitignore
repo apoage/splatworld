@@ -2,13 +2,18 @@
 __pycache__/
 *.py[cod]
 .venv/
+.venv
 venv/
+venv
 *.egg-info/
 .pytest_cache/
 
 # --- Data: raw inputs are user photogrammetry, NEVER commit (CLAUDE.md) ---
 # Sample/source datasets: large; sample splats are CC0, pixel4 clips are raw footage — not published
 datasets/
+datasets
+# no-slash twin: `datasets/` matches only a DIRECTORY, so a SYMLINK named datasets (worktree
+# setup) would be addable by `git add -A` and a checkout would replace the real dir (A2-04)
 assets/raw/*
 !assets/raw/.gitkeep
 
@@ -30,18 +35,22 @@ assets/built/**/metrics_decompose_refused.json
 
 # --- Godot ---
 godot/.godot/
+godot/.godot
 *.import
 .import/
 # eyeball screenshots from relight/tools/*.gd (default RELIGHT_SHOT_DIR)
 godot/shots/
+godot/shots
 
 # --- smoke.sh scratch: all end-to-end health-check outputs land here, never in
 # tracked assets/built (so a smoke run leaves the git tree clean) ---
 .smoke/
+.smoke
 
 # --- perf-budget sweep scratch: train_base/export budget-sweep outputs
 # (run.py --out-root .perf/<budget>), never tracked assets/built ---
 .perf/
+.perf
 
 # --- dark-factory runtime (config/queue/decisions ARE tracked; these are not) ---
 .dark-factory/state.json
@@ -50,9 +59,11 @@ godot/shots/
 
 # --- private reference scaffolding (license-restricted checkouts, e.g. GI-GS) — NEVER commit ---
 scaffold/
+scaffold
 
 # --- local Claude Code session state (settings/locks; never commit) ---
 .claude/
+.claude
 
 # --- OS / editors ---
 .DS_Store
@@ -87,3 +98,4 @@ godot/gs_assets/.*.tmp-*
 
 # synthetic GT renders (large; regenerate via precompute/synthetic/make_plant.py)
 assets/synthetic/
+assets/synthetic
