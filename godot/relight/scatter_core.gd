@@ -780,7 +780,10 @@ static func _instances_match(replayed: Array, saved_flat) -> bool:
 # suffix "/<sub>", a leading "<sub>/" (bare-relative like "datasets/x.json"), or exactly
 # "<sub>". Segment matching avoids false positives on "my_datasets" / "datasets_backup".
 static func _is_protected_write(path: String) -> bool:
-	var p := path.replace("\\", "/").to_lower()
+	# T63/A5-17: normalise "//", "/./" and "x/../" spellings first (assets//raw/x, assets/./raw/x
+	# must not slip past the segment match). SYMLINKS are NOT resolved (no realpath in GDScript): a
+	# symlink pointing into a protected root from a differently named dir is outside this guard.
+	var p := path.replace("\\", "/").simplify_path().to_lower()
 	for sub in PROTECTED_WRITE_SUBSTRS:
 		var s := str(sub)  # internal const (PROTECTED_WRITE_SUBSTRS): never doc-controlled
 		if p.find("/" + s + "/") >= 0 or p.ends_with("/" + s) or p.begins_with(s + "/") or p == s:

@@ -58,7 +58,7 @@ const BINDING5_BYTES := FLASH_BYTES + CAM_SIGN_BYTES # 224
 # env's directional shape + RELATIVE tint. The shader then scales by the ambient
 # slider (pc.light_color.w), so the recovered env drives ambient strength with the
 # SAME energy budget as the flat fallback vec3(ambient). SH_C0 MUST equal the shader
-# / relight_ply_loader constant; ENV_DC_EPS guards a ~0 (or negative) DC luma.
+# / relight_ply_loader constant; a DC luma at/below ENV_DC_EPS (~0, negative or NaN) makes set_env_sh fall back to the flat ambient (env INACTIVE) instead of normalising.
 const SH_C0 := 0.28209479177387814
 const ENV_DC_EPS := 1e-8
 const FLOAT32_MAX := 3.4028234663852886e38
@@ -191,7 +191,13 @@ static func set_env_sh(coeffs_rgb: PackedFloat32Array) -> void:
 		clear_env_sh()
 		return
 	var dc_luma := 0.2126 * coeffs_rgb[0] + 0.7152 * coeffs_rgb[1] + 0.0722 * coeffs_rgb[2]
-	var s := 1.0 / maxf(SH_C0 * dc_luma, ENV_DC_EPS)
+	# T63/A5-04: a non-positive / ~0 / NaN DC luma has no meaningful unit-mean normalisation; clamping
+	# the divisor would amplify the env by 1/ENV_DC_EPS (1e8). Fall back to the flat ambient instead.
+	if not (SH_C0 * dc_luma > ENV_DC_EPS):
+		push_warning("[relight] set_env_sh: DC luma %s non-positive/below ENV_DC_EPS -> flat ambient fallback" % str(dc_luma))
+		clear_env_sh()
+		return
+	var s := 1.0 / (SH_C0 * dc_luma)
 	var b := PackedByteArray()
 	b.resize(ENV_SH_BYTES)
 	for i in ENV_SH_COEFFS:

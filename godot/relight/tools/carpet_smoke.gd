@@ -108,6 +108,8 @@ func _initialize() -> void:
 	_test_atomic_partial(problems)
 	_test_bad_pos(problems)
 	_test_bad_yaw(problems)
+	_test_float32_overflow(problems)    # T63/A5-03: finite-as-float64 but inf/0 as float32
+	_test_yaw_float32_overflow(problems) # T63-rework-1 MAJ-1: yaw 1e39 -> float32 inf -> NaN basis
 	_test_bad_yaw_scale_types(problems)
 	_test_missing_yaw_scale(problems)   # item 2: REQUIRED, never defaulted
 	_test_duplicate_variant_ids(problems)  # item 2: refused, not last-write-wins
@@ -340,6 +342,84 @@ func _test_bad_yaw(problems: Array[String]) -> void:
 	else:
 		print("[carpet-smoke][badyaw] non-finite yaw rejected OK")
 	parent.free()
+
+
+# T63/A5-03: pos 1e39 / scale 1e39 / scale 1e-50 / cubed-scale overflow are finite JSON numbers but
+# not finite/non-degenerate as float32 -> refused ({ok:false}, nothing parented); 1e38 pos / 0.001 scale load.
+func _test_float32_overflow(problems: Array[String]) -> void:
+	var cases := [
+		["pos1e39", "[1e39,0,0]", "1.0", "bad 'pos'"],
+		["pos-1e39", "[0,-1e39,0]", "1.0", "bad 'pos'"],
+		["scale1e39", "[0,0,0]", "1e39", "float32"],
+		["scale1e-50", "[0,0,0]", "1e-50", "float32"],
+		["scale1e-20", "[0,0,0]", "1e-20", "float32"],
+		["scale1e13", "[0,0,0]", "1e13", "float32"],
+	]
+	for c in cases:
+		var raw := '{"schema":"splat_carpet 1","frame":"godot","variants":[{"id":"a","path":"%s"}],"instances":[{"variant":"a","pos":%s,"yaw":0.0,"scale":%s}]}' % [TINY_A, c[1], c[2]]
+		var json_path := _scratch_json("f32_%s.json" % c[0])
+		if not _write_json(json_path, raw):
+			problems.append("[f32:%s] cannot write json" % c[0])
+			continue
+		var parent := Node3D.new()
+		root.add_child(parent)
+		var result := CarpetLoader.load_carpet(json_path, parent)
+		if result.get("ok", true):
+			problems.append("[f32:%s] accepted (must be refused)" % c[0])
+		elif not (c[3] in str(result.get("error", ""))):
+			problems.append("[f32:%s] refused with wrong message: %s" % [c[0], result.get("error", "")])
+		elif parent.get_child_count() != 0:
+			problems.append("[f32:%s] node parented despite rejection" % c[0])
+		parent.free()
+	# controls: large-but-valid pos and ordinary small scale still load
+	var ok_raw := '{"schema":"splat_carpet 1","frame":"godot","variants":[{"id":"a","path":"%s"}],"instances":[{"variant":"a","pos":[1e30,0,-1e30],"yaw":0.0,"scale":0.001}]}' % TINY_A
+	var ok_path := _scratch_json("f32_ok.json")
+	if _write_json(ok_path, ok_raw):
+		var par := Node3D.new()
+		root.add_child(par)
+		var r := CarpetLoader.load_carpet(ok_path, par)
+		if not r.get("ok", false) or par.get_child_count() != 1:
+			problems.append("[f32:control] valid large-pos/small-scale carpet refused: %s" % r.get("error", ""))
+		par.free()
+	print("[carpet-smoke][f32] pos/scale float32 overflow/underflow refused, controls load")
+
+
+# T63-rework-1 (R70 MAJ-1): yaw 1e39 / -1e39 is a finite JSON number but inf as float32, and Basis(UP, inf)
+# is NaN. Refused in BOTH frames; ordinary yaws (incl. 1e30 control is NOT one: only |yaw| < float32 max) load.
+func _test_yaw_float32_overflow(problems: Array[String]) -> void:
+	for frame in ["godot", "blender_zup"]:
+		for yw in ["1e39", "-1e39", "3.5e38"]:
+			var raw := '{"schema":"splat_carpet 1","frame":"%s","variants":[{"id":"a","path":"%s"}],"instances":[{"variant":"a","pos":[0,0,0],"yaw":%s,"scale":1.0}]}' % [frame, TINY_A, yw]
+			var tag := "yaw%s_%s" % [yw, frame]
+			var json_path := _scratch_json("f32_%s.json" % tag)
+			if not _write_json(json_path, raw):
+				problems.append("[f32:%s] cannot write json" % tag)
+				continue
+			var parent := Node3D.new()
+			root.add_child(parent)
+			var result := CarpetLoader.load_carpet(json_path, parent)
+			if result.get("ok", true):
+				problems.append("[f32:%s] accepted (must be refused)" % tag)
+			elif not ("'yaw'" in str(result.get("error", "")) and "float32" in str(result.get("error", ""))):
+				problems.append("[f32:%s] refused with wrong message: %s" % [tag, result.get("error", "")])
+			elif parent.get_child_count() != 0:
+				problems.append("[f32:%s] node parented despite rejection" % tag)
+			parent.free()
+		# control: a large-but-finite float32 yaw loads with a finite transform
+		var ok_raw := '{"schema":"splat_carpet 1","frame":"%s","variants":[{"id":"a","path":"%s"}],"instances":[{"variant":"a","pos":[0,0,0],"yaw":1e30,"scale":1.0},{"variant":"a","pos":[1,0,0],"yaw":-2.4,"scale":1.0}]}' % [frame, TINY_A]
+		var ok_path := _scratch_json("f32_yawok_%s.json" % frame)
+		if _write_json(ok_path, ok_raw):
+			var par := Node3D.new()
+			root.add_child(par)
+			var r := CarpetLoader.load_carpet(ok_path, par)
+			if not r.get("ok", false) or par.get_child_count() != 2:
+				problems.append("[f32:yawctl_%s] valid yaw carpet refused: %s" % [frame, r.get("error", "")])
+			else:
+				for ch in par.get_children():
+					if not (ch as Node3D).transform.is_finite():
+						problems.append("[f32:yawctl_%s] non-finite transform" % frame)
+			par.free()
+	print("[carpet-smoke][f32] yaw float32 overflow refused in both frames, controls load")
 
 
 # (c2) yaw/scale that are the WRONG TYPE (array / object / string / bool) must be REJECTED

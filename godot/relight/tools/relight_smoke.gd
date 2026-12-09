@@ -48,6 +48,7 @@ func _initialize() -> void:
 	# relit-energy data gate: set_env_sh must DC-normalize the env so ambient_sh(N)
 	# has UNIT sphere-mean luma. Pure-CPU; runs first (independent of the asset).
 	_check_env_sh_norm(problems)
+	_check_env_sh_dc_guard(problems)
 
 	var asset := _asset()
 	var min_count := _min_count()
@@ -297,6 +298,73 @@ func _assert_unit_sphere_mean(coeffs_rgb: PackedFloat32Array, tag: String, probl
 		problems.append("env-SH norm[%s]: sphere-mean luma=%.6f != 1.0 (set_env_sh DC-normalization broken)" % [tag, luma])
 	if absf(luma - dc_luma) > NORM_TOL:
 		problems.append("env-SH norm[%s]: numeric mean luma=%.6f != analytic SH_C0*DC luma=%.6f (basis/quadrature drift)" % [tag, luma, dc_luma])
+	RelightPass.clear_env_sh()
+
+
+# T63/A5-04: a non-positive / ~0 DC luma must NOT be amplified by 1/ENV_DC_EPS: the env goes
+# INACTIVE (flat ambient fallback). A normal sidecar stays active with the unchanged 1/(SH_C0*luma) scale.
+func _check_env_sh_dc_guard(problems: Array[String]) -> void:
+	var n_before := problems.size()
+	for cs in [["neg", -0.5], ["zero", 0.0], ["tiny", 1e-9], ["at_eps", RelightPass.ENV_DC_EPS / SH_C0]]:
+		var c := PackedFloat32Array()
+		c.resize(RelightPass.ENV_SH_COEFFS * 3)
+		for i in c.size():
+			c[i] = 0.1 * float(i % 3 + 1)
+		c[0] = cs[1]; c[1] = cs[1]; c[2] = cs[1]   # DC luma == case value (weights sum to 1.0)
+		RelightPass.clear_env_sh()
+		RelightPass.set_env_sh(c)
+		if RelightPass._env_active != 0 or RelightPass._env_bytes.size() != 0:
+			problems.append("env-SH dc-guard[%s]: env stayed ACTIVE for DC luma %s (must fall back to flat ambient)" % [cs[0], cs[1]])
+		var bound := RelightPass._env_padded()
+		for k in bound.size() / 4:
+			if bound.decode_float(k * 4) != 0.0:
+				problems.append("env-SH dc-guard[%s]: bound buffer not all-zero" % cs[0])
+				break
+	# normal env: active, and c00 normalised by exactly 1/(SH_C0*luma) (identical to the pre-T63 maths)
+	var n := PackedFloat32Array()
+	n.resize(RelightPass.ENV_SH_COEFFS * 3)
+	for i in n.size():
+		n[i] = 0.05 * float(i % 5 + 1)
+	n[0] = 0.8; n[1] = 0.7; n[2] = 0.5
+	RelightPass.set_env_sh(n)
+	var dc := LUMA_R * 0.8 + LUMA_G * 0.7 + LUMA_B * 0.5
+	var sc := 1.0 / (SH_C0 * dc)
+	var b := RelightPass._env_padded()
+	if RelightPass._env_active != 1:
+		problems.append("env-SH dc-guard[normal]: env not active")
+	elif absf(b.decode_float(0) - 0.8 * sc) > 1e-4 * absf(0.8 * sc) or absf(b.decode_float(16) - n[3] * sc) > 1e-4 * absf(n[3] * sc):
+		problems.append("env-SH dc-guard[normal]: normalisation drifted (c00.r=%s want %s)" % [b.decode_float(0), 0.8 * sc])
+	elif problems.size() == n_before:
+		print("[relight-smoke] env-SH dc-guard: neg/zero/tiny/at-eps -> flat fallback, normal env active+normalised OK")
+	# T63-rework-1 (R70 MIN-3): STALE env. Every case above clears first, so a fallback path that forgot its own
+	# clear_env_sh() would leave the PREVIOUS env bound after a bad sidecar. Here a normal env is ACTIVE and a bad
+	# one is set WITHOUT any clear in between: each must leave the env inactive with an all-zero bound buffer.
+	var bad_cases := []
+	var neg := n.duplicate()
+	neg[0] = -0.5; neg[1] = -0.5; neg[2] = -0.5
+	bad_cases.append(["neg-dc", neg])
+	var ovf := n.duplicate()          # normal DC, but a band-1 coeff x (1/(SH_C0*luma)) overflows float32
+	ovf[3] = 3.0e38
+	bad_cases.append(["overflow-after-scale", ovf])
+	var nanc := n.duplicate()
+	nanc[5] = NAN
+	bad_cases.append(["nan-coeff", nanc])
+	bad_cases.append(["wrong-size", PackedFloat32Array([1.0, 1.0, 1.0])])
+	for bc in bad_cases:
+		RelightPass.set_env_sh(n)
+		if RelightPass._env_active != 1:
+			problems.append("env-SH stale[%s]: setup env not active" % bc[0])
+			continue
+		RelightPass.set_env_sh(bc[1])    # deliberately NO clear_env_sh() before this call
+		if RelightPass._env_active != 0 or RelightPass._env_bytes.size() != 0:
+			problems.append("env-SH stale[%s]: previous env stayed bound after a bad sidecar (fallback must clear)" % bc[0])
+		var sb := RelightPass._env_padded()
+		for k in sb.size() / 4:
+			if sb.decode_float(k * 4) != 0.0:
+				problems.append("env-SH stale[%s]: bound buffer not all-zero" % bc[0])
+				break
+	if problems.size() == n_before:
+		print("[relight-smoke] env-SH stale-env: bad sidecar after an active env -> inactive, zero buffer OK")
 	RelightPass.clear_env_sh()
 
 

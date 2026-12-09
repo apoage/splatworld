@@ -4,6 +4,25 @@ All notable changes. Versions are bumped by the dark-factory release ritual
 (implementer lane); this initial entry was seeded by the orchestrator.
 
 ## [Unreleased]
+- T63 (A5-03/04/14/17): Godot input guards. `carpet_loader` refuses `pos`/`scale` that overflow or underflow float32
+  (1e39, 1e-50, cubed-scale det overflow); `RelightPass.set_env_sh` falls back to the flat ambient (env inactive) when
+  the DC luma is non-positive or <= `ENV_DC_EPS` instead of amplifying by 1e8; `RelightPlyLoader` refuses duplicate
+  property names, trailing bytes after the declared data, and NaN/Inf in any float column (valid assets load
+  byte-identically: 23-file main-vs-branch probe, 0 diffs); `ScatterCore._is_protected_write` normalises `//`, `/./`,
+  `x/../` before matching (symlinks documented as unresolved) and a `splat_studio_smoke` case pins the `save_doc` guard
+  wiring on real writable dirs. New gate cases in `ply_loader_gate`, `relight_smoke`, `carpet_smoke`, `splat_studio_smoke`.
+
+- T63-rework-1 (R70 MAJ-1/MAJ-2/MIN-1/MIN-3/MIN-4): `carpet_loader` now checks `yaw` AFTER the float32 cast like
+  pos/scale (1e39 / -1e39 / 3.5e38 refused in both frames; `Basis(UP, inf)` was a NaN transform).
+  `RelightPlyLoader` adds one post-build sweep over the built position/covariance/opacity floats and refuses
+  "non-finite derived geometry (scale/rot/pos overflow)" naming vertex + field (raw scale_0 >= 88, zero
+  quaternion, x=3e38 in every row all loaded silently before); the per-column NaN/Inf check now reuses the
+  already-decoded locals (load is faster than before, not slower). `relight_smoke` gains a stale-env case (a bad
+  sidecar set while an env is active must clear it). The `[Unreleased]` docs pin accepts `- T<n>` / `- **T<n>`
+  bullets + wrapped continuation lines only and refuses a ticket id that already leads a bullet in a released
+  section. T62 interplay: its `nan_x` relight_smoke case expects the smoke's own `err nan`, but the loader refuses
+  NaN-x first ("non-finite 'x'"); whichever of T62/T63 lands second must accept that needle (or use zero_quat /
+  scale_200, which the loader now also refuses at load: update those expectations too).
 
 - **T64:** release-record truth + emission gate + baseline path. `clean_relight` output gate now refuses non-finite and negative `emission` (A5-08; before, NaN/-5 emission passed rc 0 despite the docstring); `decompose` reads its baseline metrics beside `--in` (where `refresh_baseline` and `train_base` write it, not beside `--out`) and refuses BEFORE optimizing when the baseline is missing (A5-11); the 0.34.0 "atomic for every PLY/metrics writer" claim reworded to what is true, pinned by an allow-list AST scan of plain `open(...,"w")` writers (A5-07); `relight_pass.gd` cite derived (A5-09).
 

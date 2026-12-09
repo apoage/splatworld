@@ -831,6 +831,36 @@ func _check_protected_path(problems: Array[String]) -> void:
 	if ScatterCore.save_doc(doc, "/tmp/probe/photoscan/never.json"):
 		problems.append("[protected] save_doc wrote to a protected photoscan path")
 
+	# (b2) T63/A5-17: PIN the wiring. The (b) path above targets a directory that does not exist, so
+	# FileAccess.open fails even with the _is_protected_write call removed. Use REAL writable dirs
+	# named like protected roots (PID-scoped under user://): only the guard can stop the write.
+	var gdir := "user://t63_guard_%d" % _pid
+	for sub in ["photoscan", "datasets", "assets/raw"]:
+		DirAccess.make_dir_recursive_absolute(gdir + "/" + sub)
+	for tgt in [gdir + "/photoscan/never.json", gdir + "/datasets/never.json", gdir + "/assets/raw/never.json",
+			gdir + "/assets//raw/never2.json", gdir + "/assets/./raw/never3.json",
+			gdir + "/assets/x/../raw/never4.json", gdir + "/x/../datasets//./never5.json"]:
+		if ScatterCore.save_doc(doc, tgt):
+			problems.append("[protected] save_doc WROTE through a protected path: %s" % tgt)
+		if FileAccess.file_exists(tgt):
+			problems.append("[protected] file exists under a protected path: %s" % tgt)
+	# unnormalised spellings are flagged by the predicate too
+	for bad2 in ["assets//raw/x.json", "assets/./raw/x.json", "/a/assets/q/../raw/x.json", "a//datasets/x.json", "./photoscan/x.json"]:
+		if not ScatterCore._is_protected_write(bad2):
+			problems.append("[protected] unnormalised spelling NOT flagged: %s" % bad2)
+	# control: a normal (non-protected) directory in the same scratch tree still saves
+	DirAccess.make_dir_recursive_absolute(gdir + "/ok")
+	if not ScatterCore.save_doc(doc, gdir + "/ok/fine.json"):
+		problems.append("[protected] control save_doc to a normal path failed")
+	for sub in ["photoscan", "datasets", "assets/raw", "ok"]:
+		var dd := DirAccess.open(gdir + "/" + sub)
+		if dd:
+			for f in dd.get_files():
+				dd.remove(f)
+		DirAccess.remove_absolute(gdir + "/" + sub)
+	DirAccess.remove_absolute(gdir + "/assets")
+	DirAccess.remove_absolute(gdir)
+
 	# (c) _rebuild writes to the SCRATCH autosave, NOT _doc_path. Seed a doc at a known
 	# user:// path, load_from it (sets _doc_path), snapshot its bytes, commit a stroke,
 	# then assert the loaded file is UNCHANGED (the autosave went elsewhere).

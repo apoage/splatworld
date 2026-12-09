@@ -63,6 +63,21 @@ static func load(path: String) -> RelightGaussianResource:
 		push_error("[relight] %s: only binary_little_endian PLY supported" % path)
 		return null
 
+	# T63/A5-14: the vendored reader keeps the LAST of a duplicated property name (and still
+	# advances the stride) and ignores bytes after the declared data. Re-scan the header here
+	# (vendored code is read-only) and refuse both.
+	var hdr := _scan_header(path)
+	if hdr.get("dup", "") != "":
+		push_error("[relight] %s: duplicate property '%s' in header" % [path, hdr["dup"]])
+		return null
+	var declared_bytes := 0
+	for el in ply.get("elements", []):
+		declared_bytes += int(el.get("count", 0)) * int(el.get("stride", 0))
+	var trailing := int(hdr.get("file_len", 0)) - int(hdr.get("data_start", 0)) - declared_bytes
+	if trailing != 0:
+		push_error("[relight] %s: %d trailing/unaccounted byte(s) after the declared vertex data" % [path, trailing])
+		return null
+
 	var vertex := BinaryPlyReader.get_element(ply, "vertex")
 	if vertex.is_empty():
 		push_error("[relight] %s: no vertex element" % path)
@@ -142,6 +157,13 @@ static func load(path: String) -> RelightGaussianResource:
 	var o_eg := int(property_map["emission_g"]["offset"]) if has_emission else -1
 	var o_eb := int(property_map["emission_b"]["offset"]) if has_emission else -1
 
+	var finite_cols: Array = REQUIRED_FLOATS.duplicate()
+	if has_emission:
+		finite_cols.append_array(emission_cols)
+	var finite_offs := PackedInt32Array()
+	for name in finite_cols:
+		finite_offs.append(int(property_map[name]["offset"]))
+
 	# Canonical arrays that GDGS's builder centers + packs.
 	var canonical := GaussianResourceBuilder.create_canonical(count)
 	var positions: PackedVector3Array = canonical["positions"]
@@ -180,35 +202,22 @@ static func load(path: String) -> RelightGaussianResource:
 	for i in count:
 		var base := i * stride
 
-		positions[i] = Vector3(
-			data.decode_float(base + o_x),
-			data.decode_float(base + o_y),
-			data.decode_float(base + o_z))
-
-		scales_linear[i] = Vector3(
-			exp(data.decode_float(base + o_s0)),
-			exp(data.decode_float(base + o_s1)),
-			exp(data.decode_float(base + o_s2)))
-
-		opacities[i] = 1.0 / (1.0 + exp(-data.decode_float(base + o_op)))
-
-		# stored (w,x,y,z) -> Godot Quaternion(x,y,z,w)
-		rotations[i] = Quaternion(
-			data.decode_float(base + o_r1),
-			data.decode_float(base + o_r2),
-			data.decode_float(base + o_r3),
-			data.decode_float(base + o_r0)).normalized()
-
+		# Decode every float column ONCE into locals (T63-rework-1 / R70 MIN-1: the finiteness check reuses
+		# them instead of re-decoding 19-22 floats per row through a helper call).
+		var px := data.decode_float(base + o_x)
+		var py := data.decode_float(base + o_y)
+		var pz := data.decode_float(base + o_z)
+		var s0 := data.decode_float(base + o_s0)
+		var s1 := data.decode_float(base + o_s1)
+		var s2 := data.decode_float(base + o_s2)
+		var op := data.decode_float(base + o_op)
+		var q0 := data.decode_float(base + o_r0)
+		var q1 := data.decode_float(base + o_r1)
+		var q2 := data.decode_float(base + o_r2)
+		var q3 := data.decode_float(base + o_r3)
 		var ar := data.decode_float(base + o_ar)
 		var ag := data.decode_float(base + o_ag)
 		var ab := data.decode_float(base + o_ab)
-		# SH-DC slot so the UNTOUCHED GDGS get_color() (0.5 + sh0*SH_C0) reproduces
-		# raw albedo for RAW display; higher SH orders left at zero.
-		var sh_base := i * SH_FLOAT_COUNT
-		sh_coeffs[sh_base + 0] = (ar - 0.5) / SH_C0
-		sh_coeffs[sh_base + 1] = (ag - 0.5) / SH_C0
-		sh_coeffs[sh_base + 2] = (ab - 0.5) / SH_C0
-
 		var nx := data.decode_float(base + o_nx)
 		var ny := data.decode_float(base + o_ny)
 		var nz := data.decode_float(base + o_nz)
@@ -218,6 +227,28 @@ static func load(path: String) -> RelightGaussianResource:
 		var er := data.decode_float(base + o_er) if has_emission else 0.0
 		var eg := data.decode_float(base + o_eg) if has_emission else 0.0
 		var eb := data.decode_float(base + o_eb) if has_emission else 0.0
+
+		# T63/A5-14: refuse NaN/Inf in every float column (the importer contract is strict). The sum is
+		# exact for this purpose: float32 values summed in float64 cannot overflow, and NaN/Inf propagate
+		# (inf + -inf = NaN), so a non-finite sum <=> some column is non-finite. Only then name the column.
+		if not is_finite(px + py + pz + s0 + s1 + s2 + op + q0 + q1 + q2 + q3 + ar + ag + ab + nx + ny + nz
+				+ ro + tr + er + eg + eb):
+			var bad_col := _first_nonfinite(data, base, finite_cols, finite_offs)
+			push_error("[relight] %s: non-finite '%s' at vertex %d" % [path, bad_col, i])
+			return null
+
+		positions[i] = Vector3(px, py, pz)
+		scales_linear[i] = Vector3(exp(s0), exp(s1), exp(s2))
+		opacities[i] = 1.0 / (1.0 + exp(-op))
+		# stored (w,x,y,z) -> Godot Quaternion(x,y,z,w)
+		rotations[i] = Quaternion(q1, q2, q3, q0).normalized()
+
+		# SH-DC slot so the UNTOUCHED GDGS get_color() (0.5 + sh0*SH_C0) reproduces
+		# raw albedo for RAW display; higher SH orders left at zero.
+		var sh_base := i * SH_FLOAT_COUNT
+		sh_coeffs[sh_base + 0] = (ar - 0.5) / SH_C0
+		sh_coeffs[sh_base + 1] = (ag - 0.5) / SH_C0
+		sh_coeffs[sh_base + 2] = (ab - 0.5) / SH_C0
 
 		var a3 := i * 3
 		albedo_rgb[a3 + 0] = ar
@@ -256,6 +287,15 @@ static func load(path: String) -> RelightGaussianResource:
 		return null
 	var base_res: GaussianResource = build_result["resource"]
 
+	# T63-rework-1 (R70 MAJ-2): finite RAW values can still derive non-finite GPU geometry (exp(scale) overflow,
+	# zero quaternion -> NaN, huge x -> centroid overflow). One sweep over the built buffer (struct floats
+	# 0..2 position, 4..9 covariance, 10 opacity); ~0.25 s per 1.4 M points. Same exact-sum trick as above.
+	var bad_v := _first_nonfinite_geometry(base_res.point_data_float, count)
+	if bad_v >= 0:
+		push_error("[relight] %s: non-finite derived geometry (scale/rot/pos overflow) at vertex %d (field '%s')"
+				% [path, bad_v, _geometry_bad_field(base_res.point_data_float, bad_v)])
+		return null
+
 	# Fill the material buffer's object-space position slot from the builder's CENTERED
 	# positions (base_res.xyz) so it matches exactly what the GDGS render path / instance
 	# matrix consume; w carries the label for possible future per-light masking.
@@ -282,6 +322,60 @@ static func load(path: String) -> RelightGaussianResource:
 	res.emission_rgb = emission_rgb
 	res.label = label_arr
 	return res
+
+
+# First vertex whose built position/covariance/opacity is NaN/Inf, else -1 (see the call site).
+static func _first_nonfinite_geometry(pts: PackedFloat32Array, count: int) -> int:
+	var stride: int = GaussianResourceBuilder.STRUCT_SIZE
+	for i in count:
+		var b := i * stride
+		if not is_finite(pts[b] + pts[b + 1] + pts[b + 2] + pts[b + 4] + pts[b + 5] + pts[b + 6]
+				+ pts[b + 7] + pts[b + 8] + pts[b + 9] + pts[b + 10]):
+			return i
+	return -1
+
+
+# Name of the first non-finite built geometry float of `vertex` (diagnostic only; runs once, on refusal).
+static func _geometry_bad_field(pts: PackedFloat32Array, vertex: int) -> String:
+	var names := {0: "pos.x", 1: "pos.y", 2: "pos.z", 4: "cov_xx", 5: "cov_xy", 6: "cov_xz", 7: "cov_yy",
+			8: "cov_yz", 9: "cov_zz", 10: "opacity"}
+	for k in names:
+		if not is_finite(pts[vertex * GaussianResourceBuilder.STRUCT_SIZE + k]):
+			return names[k]
+	return "?"
+
+
+# Name of the first float column of the row at `base` that is NaN/Inf, else "".
+static func _first_nonfinite(data: PackedByteArray, base: int, cols: Array, offs: PackedInt32Array) -> String:
+	for k in offs.size():
+		if not is_finite(data.decode_float(base + offs[k])):
+			return cols[k]
+	return ""
+
+
+# Header re-scan for what the vendored reader hides: a duplicated property name within an
+# element, the byte offset where data starts, and the total file length.
+static func _scan_header(path: String) -> Dictionary:
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return {}
+	f.get_line() # magic (already validated by the reader)
+	var seen := {}
+	var el := ""
+	var dup := ""
+	while not f.eof_reached():
+		var line := f.get_line().strip_edges()
+		if line == "end_header":
+			break
+		var parts := line.split(" ", false)
+		if parts.size() >= 2 and parts[0] == "element":
+			el = parts[1] + "#" + str(seen.size())
+		elif parts.size() >= 3 and parts[0] == "property" and dup == "":
+			var key: String = el + "/" + parts[parts.size() - 1]
+			if seen.has(key):
+				dup = parts[parts.size() - 1]
+			seen[key] = true
+	return {"dup": dup, "data_start": f.get_position(), "file_len": f.get_length()}
 
 
 # Scan just the PLY header (cheap) for `comment splat_relight_schema N`.

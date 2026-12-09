@@ -260,12 +260,24 @@ static func load_carpet(json_path: String, parent: Node) -> Dictionary:
 		var yaw: float = yaw_n
 		if not is_finite(yaw):
 			return _err("%s: instance (variant '%s') has non-finite 'yaw'" % [json_path, vid])
+		# T63-rework-1 (R70 MAJ-1): same post-float32-cast rule as pos/scale. 1e39 is a finite float64 but inf as
+		# float32, and Basis(UP, inf) is a NaN transform. The frame conversion only negates/permutes yaw, so
+		# checking the cast of the authored value covers both frames.
+		if not is_finite(PackedFloat32Array([yaw])[0]):
+			return _err("%s: instance (variant '%s') 'yaw' %s overflows float32" % [json_path, vid, str(yaw)])
 		var scale_n = _as_number(inst["scale"])
 		if scale_n == null:
 			return _err("%s: instance (variant '%s') 'scale' is not a number" % [json_path, vid])
 		var scale: float = scale_n
 		if not is_finite(scale) or scale <= 0.0:
 			return _err("%s: instance (variant '%s') has non-positive/non-finite scale %s" % [json_path, vid, str(scale)])
+		# T63/A5-03: the TRS is built in float32. A scale that overflows (1e39 -> inf) or underflows
+		# (1e-50 -> 0) there, or whose cubed determinant leaves float32 range, yields an inf/NaN/singular
+		# basis. Refuse using the actual float32 basis the spawn pass will build.
+		var chk_basis := Basis(Vector3.UP, 0.0).scaled(Vector3(scale, scale, scale))
+		var chk_det := chk_basis.determinant()
+		if not is_finite(chk_det) or chk_det <= 0.0 or not is_finite(chk_basis.x.x) or chk_basis.x.x <= 0.0:
+			return _err("%s: instance (variant '%s') scale %s overflows/underflows float32 (degenerate basis, det=%s)" % [json_path, vid, str(scale), str(chk_det)])
 
 		# THE conversion, applied here and nowhere else (file header FRAME block). It runs
 		# AFTER validation because validation is frame-independent (M is an axis
@@ -377,6 +389,10 @@ static func _to_vec3(v) -> Variant:
 		if n == null or not is_finite(float(n)):
 			return null
 		comp[i] = float(n)
+		# T63/A5-03: finite as float64 is not enough — 1e39 stores as inf in float32 (Vector3/GPU
+		# precision). Check the value AFTER the float32 cast (same idea as the env-SH guard).
+		if not is_finite(comp[i]):
+			return null
 	return Vector3(comp[0], comp[1], comp[2])
 
 

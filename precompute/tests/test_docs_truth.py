@@ -373,9 +373,26 @@ def test_version_and_changelog_agree_and_unreleased_is_empty():
     heads = re.findall(r"^## \[(\d+\.\d+\.\d+)\]", c, re.M)
     assert heads and heads[0] == v, (v, heads[:2])
     unrel = c.split("## [Unreleased]")[1].split("\n## [")[0]
-    # T64: [Unreleased] may only carry bullets for tickets landed AFTER the VERSION bump.
-    assert all(l.startswith("- **T6") or not l.strip() for l in unrel.split("\n")), \
-        "[Unreleased] holds only post-release ticket bullets"
+    # T63+T64 union: [Unreleased] holds only ticket bullets ("- T<n>" or "- **T<n>") landed AFTER the VERSION
+    # bump, plus wrapped continuation lines directly after a bullet (indented) and blank lines. A release bump
+    # MUST empty it (the ticket then lives in the new release section): a bullet id already leading a bullet in a
+    # released section is a copy, not a move, and is refused (R71 MINOR-4).
+    bullet = re.compile(r"^- (?:\*\*)?(T\d+[a-z]?)\b")
+    prev_bullet = False
+    ids = []
+    for ln in unrel.splitlines():
+        if not ln.strip():
+            continue
+        m = bullet.match(ln)
+        if m:
+            ids.append(m.group(1))
+            prev_bullet = True
+        else:
+            assert prev_bullet and re.match(r"^  \S", ln), f"[Unreleased] holds only ticket bullets: {ln[:60]!r}"
+    released = c.split("## [Unreleased]")[1]
+    released = released[released.index("\n## ["):]
+    done = set(re.findall(r"^- (?:\*\*)?(T\d+[a-z]?)\b", released, re.M))
+    assert not (set(ids) & done), f"ticket(s) in [Unreleased] already in a released section: {set(ids) & done}"
     assert tuple(int(x) for x in v.split(".")) >= (0, 34, 0), "T57 release bump to 0.34.0 missing"
     # R64 MINOR-2: pinned to the 0.34.0 SECTION whatever VERSION is now; every ticket + its sha.
     sec = c.split("## [0.34.0]")[1].split("\n## [")[0]
