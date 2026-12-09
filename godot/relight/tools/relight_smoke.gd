@@ -29,6 +29,18 @@ const NORM_TOL := 1e-4                # unit sphere-mean luma tolerance
 const FLOATS_PER_SPLAT := 60          # GDGS std430 struct
 const BYTES_PER_SPLAT := 240
 const MATERIAL_BYTES := 64            # 4 x vec4 (albedo_rough, normal_trans, pos_label, emission)
+# Geometry sanity (A5-02). The importer keeps only the packed covariance (floats 4..9 of the
+# GDGS struct: upper triangle xx,xy,xz,yy,yz,zz), derived from exp(log-scale) and the
+# normalised quaternion. NaN/Inf xyz/rot, a +Inf scale, or a zero-norm quaternion (normalised -> NaN),
+# surface as non-finite pos/cov; an absurd scale surfaces as a huge cov diagonal. Linear scale
+# bound 1e3 scene units (real assets are << 10) => cov diagonal bound 1e6.
+# The vendored builder sanitises some inputs before this gate sees them (scale: maxf(s, 1e-6) turns a
+# NaN / -Inf log-scale into 1e-6; opacity: clampf passes NaN straight through to GPU slot 10). Since T63/A5-14
+# RelightPlyLoader refuses non-finite values in EVERY float column and non-finite derived geometry, so those
+# inputs never reach here (test_smoke_judging.py pins nan_scale / -inf scale / nan_opacity / inf_scale / nan_x
+# as loader refusals). The opacity slot is also checked below, as defence in depth.
+const MAX_LINEAR_SCALE := 1000.0
+const MAX_COV_DIAG := MAX_LINEAR_SCALE * MAX_LINEAR_SCALE
 const SUPPORTED_VERSIONS := [1, 2]    # v1 (no emission) + v2 (emission) both load; emission=0 on v1
 
 
@@ -105,7 +117,8 @@ func _initialize() -> void:
 			var xyz: Vector3 = res.xyz[int(idx)]
 			pos_err = maxf(pos_err, (Vector3(px, py, pz) - xyz).length())
 		print("[relight-smoke] material pos-slot vs xyz max_err=%.9f" % pos_err)
-		if pos_err > 1e-5:
+		# NaN-proof: `pos_err > 1e-5` is false for NaN, so test the negation.
+		if not (pos_err <= 1e-5):
 			problems.append("material pos slot != centered xyz (err %.9f)" % pos_err)
 
 	# Ranges + finiteness over every splat (single pass).
@@ -120,8 +133,11 @@ func _initialize() -> void:
 	var normal_err_max := 0.0
 	var label_max := 0
 	var bad := 0
+	var geom_nonfinite := 0
+	var geom_absurd := 0
 
 	if problems.is_empty():
+		var pdf := res.point_data_float
 		var alb := res.albedo_rgb
 		var nrm := res.normal_xyz
 		var rgh := res.rough
@@ -129,6 +145,17 @@ func _initialize() -> void:
 		var emi := res.emission_rgb
 		var lbl := res.label
 		for i in count:
+			var pb := i * FLOATS_PER_SPLAT
+			var cxx := pdf[pb + 4]
+			var cyy := pdf[pb + 7]
+			var czz := pdf[pb + 9]
+			if not (is_finite(pdf[pb]) and is_finite(pdf[pb + 1]) and is_finite(pdf[pb + 2]) \
+					and is_finite(cxx) and is_finite(pdf[pb + 5]) and is_finite(pdf[pb + 6]) \
+					and is_finite(cyy) and is_finite(pdf[pb + 8]) and is_finite(czz) \
+					and is_finite(pdf[pb + 10])):
+				geom_nonfinite += 1
+			elif cxx > MAX_COV_DIAG or cyy > MAX_COV_DIAG or czz > MAX_COV_DIAG:
+				geom_absurd += 1
 			var a3 := i * 3
 			var ar := alb[a3 + 0]
 			var ag := alb[a3 + 1]
@@ -192,6 +219,10 @@ func _initialize() -> void:
 			problems.append("label > 4")
 		if bad > 0:
 			problems.append("%d non-finite / bad-label splats" % bad)
+		if geom_nonfinite > 0:
+			problems.append("%d splats with non-finite position/covariance (non-finite xyz/scale/rot or zero-norm quaternion)" % geom_nonfinite)
+		if geom_absurd > 0:
+			problems.append("%d splats with absurd scale (covariance diagonal > %.0f, linear scale > %.0f)" % [geom_absurd, MAX_COV_DIAG, MAX_LINEAR_SCALE])
 
 	# Deterministic checksum over first / mid / last splat (material + geometry).
 	var checksum := 0.0

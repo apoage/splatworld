@@ -31,7 +31,7 @@ plugin, plus our relight compute pass (M2+). Requires the Forward+ backend.
   res://relight/tools/<gate>.gd` for `smoke_test`, `relight_smoke`, `carpet_smoke`, `splat_studio_smoke`,
   `string_guard_gate`, `ply_loader_gate` (PLY loader refusal gate; success line `[ply_loader_gate] OK: ...`).
   All six in one command: `godot/relight/tools/run_gates.sh` (any cwd; prints `RUN_GATES_RESULT PASS|FAIL`;
-  `GATES="a b"` subset — `GATES=""` is a FAIL, unset = all six; `GODOT_BIN`, `GATE_TIMEOUT`).
+  `GATES="a b"` subset — `GATES=""` is a FAIL, unset = all six; `GODOT_BIN`, `GATE_TIMEOUT`). `run_gates.sh` regenerates the `smoke_test` import cache (a failed fresh import FAILS the run), so a concurrent direct `godot --script res://relight/tools/smoke_test.gd` can fail transiently while it runs.
 
 ## Instancing & VRAM (the M4 carpet's whole memory story)
 Placing N instances of one variant costs ~1× the heavy data, not N×. `GaussianSceneRegistry.

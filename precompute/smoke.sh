@@ -25,7 +25,16 @@
 # commands.build = `bash precompute/smoke.sh`, run before every factory commit,
 # and the factory requires a clean tree to commit.
 #
+# T62 (A5-01/A5-12): every Godot stage is JUDGED like godot/relight/tools/run_gates.sh does it:
+# exit 0 AND no output line starting `SCRIPT ERROR` AND the stage's success marker line present
+# (`SMOKE_RESULT PASS` / `RELIGHT_SMOKE_RESULT PASS`) AND finished inside SMOKE_GATE_TIMEOUT
+# seconds (a hung gate FAILS, it never hangs the factory build). The judging is inlined here
+# (godot_gate below) rather than sourced from run_gates.sh: run_gates.sh is a standalone
+# six-gate runner whose env-scrub and table output do not fit a single-asset stage.
+# GODOT_BIN / CONDA given as caller-relative paths are made absolute BEFORE the cd into the repo.
+#
 # Overridable via env: SMOKE_STEPS SMOKE_MIN_PSNR SMOKE_MIN_COUNT SMOKE_REQUIRE_ASSET GODOT_BIN CONDA
+#                      SMOKE_GATE_TIMEOUT (seconds per Godot stage, positive integer, default 600)
 # -E (errtrace): the ERR trap must fire for failures INSIDE the run() helper
 # (a pipeline in a shell function), else a failing stage would exit silently.
 set -Eeuo pipefail
@@ -40,6 +49,26 @@ ENV_NAME="splat-relight"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+# A5-12: resolve GODOT_BIN / CONDA to absolute paths against the CALLER's cwd, before the cd.
+# A name with a slash is taken relative to the caller's cwd; a bare name is looked up on PATH.
+# Unresolvable values are left as given (the stage then fails closed when it runs them).
+abs_cmd() {
+  local v="$1" r
+  case "$v" in
+    /*) printf '%s' "$v" ;;
+    */*) if [ -d "$(dirname "$v")" ]; then printf '%s/%s' "$(cd "$(dirname "$v")" && pwd)" "$(basename "$v")"; else printf '%s' "$v"; fi ;;
+    *) r="$(command -v "$v" 2>/dev/null || true)"; printf '%s' "${r:-$v}" ;;
+  esac
+}
+GODOT_BIN="$(abs_cmd "$GODOT_BIN")"
+CONDA="$(abs_cmd "$CONDA")"
+
+# A5-01: per-stage Godot timeout; non-positive / non-numeric is rejected, never "disabled".
+SMOKE_GATE_TIMEOUT="${SMOKE_GATE_TIMEOUT-600}"
+case "$SMOKE_GATE_TIMEOUT" in
+  ''|*[!0-9]*|0*) echo "smoke.sh: SMOKE_GATE_TIMEOUT must be a positive integer (seconds), got '$SMOKE_GATE_TIMEOUT'" >&2; exit 2 ;;
+esac
 cd "$REPO"
 
 SCRATCH="$REPO/.smoke"                      # gitignored (see .gitignore)
@@ -94,6 +123,26 @@ trap cleanup EXIT
 # nonzero status, not tee's, propagates and trips the ERR trap).
 run() { "$@" 2>&1 | tee -a "$LOG"; }
 
+# godot_gate <res://script> <anchored success-marker regex>: run one Godot script headless under a
+# timeout and JUDGE it (A5-01). Output is shown + appended to $LOG. Any verdict failure returns
+# nonzero, tripping the ERR trap under the current STAGE name.
+godot_gate() {
+  local script="$1" marker="$2" out rc=0 se mk
+  out="$SCRATCH/stage_out.$$.log"
+  timeout -k 10 "$SMOKE_GATE_TIMEOUT" "$GODOT_BIN" --headless --path godot --script "$script" >"$out" 2>&1 || rc=$?
+  tee -a "$LOG" <"$out"
+  se=$(grep -c '^SCRIPT ERROR' "$out" || true)
+  mk=$(grep -cE "$marker" "$out" || true)
+  rm -f "$out"
+  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+    echo "[smoke] $script timed out after ${SMOKE_GATE_TIMEOUT}s (rc=$rc)" | tee -a "$LOG"; return 1
+  fi
+  if [ "$rc" -ne 0 ]; then echo "[smoke] $script exited rc=$rc" | tee -a "$LOG"; return "$rc"; fi
+  if [ "$se" -ne 0 ]; then echo "[smoke] $script printed $se line(s) starting 'SCRIPT ERROR'" | tee -a "$LOG"; return 1; fi
+  if [ "$mk" -eq 0 ]; then echo "[smoke] $script: success marker /$marker/ missing from output" | tee -a "$LOG"; return 1; fi
+  return 0
+}
+
 START=$(date +%s)
 
 # --- stage 1: unit tests ------------------------------------------------------
@@ -127,11 +176,11 @@ cp "$SMOKE_PLY" "$GS_PLY"
 # Import the fresh ply (others are md5-cached and skipped). Pre-existing broken
 # scenes may print errors and a nonzero rc here; that is NON-fatal — the
 # authoritative gate is smoke_test.gd below, which fails if the .res is missing.
-run "$GODOT_BIN" --headless --path godot --import \
+run timeout -k 10 "$SMOKE_GATE_TIMEOUT" "$GODOT_BIN" --headless --path godot --import \
     || echo "[smoke] --import returned nonzero (continuing; gate is smoke_test.gd)" | tee -a "$LOG"
 export SMOKE_ASSET="res://gs_assets/smoke_train_base.ply"
 export SMOKE_MIN_COUNT
-run "$GODOT_BIN" --headless --path godot --script res://relight/tools/smoke_test.gd
+godot_gate res://relight/tools/smoke_test.gd '^SMOKE_RESULT PASS$'
 unset SMOKE_ASSET   # NOT SMOKE_MIN_COUNT: stage 3b re-exports it (unset would drop it => 1e6 default)
 
 # --- stage 3b: relight importer gate on the EXPORTED asset.vply (T23) ----------
@@ -147,7 +196,7 @@ if [ ! -f "$ASSET_VPLY" ]; then
 fi
 export SMOKE_ASSET="$ASSET_VPLY"
 export SMOKE_MIN_COUNT
-run "$GODOT_BIN" --headless --path godot --script res://relight/tools/relight_smoke.gd
+godot_gate res://relight/tools/relight_smoke.gd '^RELIGHT_SMOKE_RESULT PASS$'
 unset SMOKE_ASSET SMOKE_MIN_COUNT
 
 # --- done ---------------------------------------------------------------------

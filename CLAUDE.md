@@ -215,7 +215,7 @@ Godot smokes: pass = exit 0 and no output line starting `SCRIPT ERROR`.
 exit != 0, a `SCRIPT ERROR` line, a case-insensitive `formatting` engine error, a missing success marker
 (`_RESULT PASS` / `] OK:`) or a timeout. Knobs: `GODOT_BIN` (default `~/godot/godot`), `GATES="a b"` (subset of
 gate names, default all six), `GATE_TIMEOUT` (seconds per gate, default 600), `GODOT_PROJECT_DIR`. Prints
-`RUN_GATES_RESULT PASS|FAIL`.
+`RUN_GATES_RESULT PASS|FAIL`. `run_gates.sh` regenerates the `smoke_test` import cache (a failed fresh import FAILS the run), so a concurrent direct `godot --script res://relight/tools/smoke_test.gd` can fail transiently while it runs.
 Strict release gate (silent skips become failures; must show 0 skipped): set `REQUIRE_BLENDER=1 REQUIRE_GODOT=1
 REQUIRE_CUDA=1` (`GODOT_BIN` resolves Godot) and run `pytest precompute/tests -q -rs`.
 Stage order is fixed (`ingest,train_base,decompose,label,export,transmission`; out-of-order or
