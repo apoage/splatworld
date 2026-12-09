@@ -13,26 +13,26 @@ carry our schema, so they wear `.vply` (schema.ASSET_EXT) — the "use our reade
 This is a filename/routing change only; the on-disk bytes + `splat_relight_schema` header
 comment are unchanged (no SCHEMA_VERSION bump).
 
---asset accepts a bare name OR an `assets/raw/<name>` path (the prefix is stripped);
-the raw workspace dir must exist or the run fails fast. Unknown CLI flags are a hard
-error (a typo must not silently become a different experiment).
+--asset accepts a bare name OR an `assets/raw/<name>` path (prefix stripped); the raw workspace dir
+must exist or the run fails fast. Unknown CLI flags are a hard error (a typo must not become a different experiment).
 
---all-assets: NOTE this is currently a SEQUENTIAL rotation, not parallel dispatch.
-It processes assets one at a time, assigning gpu = gpus[i % len(gpus)] to asset i,
-but never runs two assets concurrently (no subprocess slot pool / per-GPU idle
-check yet). True one-process-per-GPU parallel dispatch is a TODO; today the only
-parallelism win is that different assets land on different GPUs across a run.
+--all-assets: SEQUENTIAL rotation by default (asset i on gpus[i % len(gpus)], one at a time).
+--all-assets --parallel: one slot per GPU in --gpus, one asset per slot (CUDA_VISIBLE_DEVICES=<gpu>,
+CUDA_DEVICE_ORDER=PCI_BUS_ID, own process group); the GPU is probed (nvidia-smi, or env RUN_GPU_PROBE=
+<script>) before EVERY assignment; busy/unknown/unprobeable = not idle (fail closed: memory.used >
+--gpu-idle-mem-mb or util > --gpu-idle-util). No idle GPU for --gpu-wait-s => rest FAIL (rc -1). One
+asset failing doesn't stop others; exit 1 if any failed; child output prefixed `[<asset>@gpu<k>]`;
+SIGTERM/Ctrl-C kills all child process groups, prints the ledger, exits 143/130.
 
 Examples:
   python precompute/run.py --asset pxl_144634 --stages train_base,decompose,export --gpu 0
-  python precompute/run.py --all-assets --stages export --neutral  # sequential rotation (--neutral: overwrite decompose-built)
+  python precompute/run.py --all-assets --parallel --gpus 0,1,2,3  # one asset per GPU, concurrently
 
-Note: gsplat JIT needs CUDA_HOME + TORCH_CUDA_ARCH_LIST (see docs/decisions.md);
-run.py sets sane defaults if unset.
+Note: gsplat JIT needs CUDA_HOME + TORCH_CUDA_ARCH_LIST (see docs/decisions.md); run.py sets defaults if unset.
 """
 from __future__ import annotations
 
-import argparse, json, math, os, subprocess, sys, time
+import argparse, collections, json, math, os, signal, subprocess, sys, threading, time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RAW = os.path.join(REPO, "assets", "raw")
@@ -177,6 +177,226 @@ def run_asset(name, stages, gpu, extra_by_stage, built_root):
         print(f"=== [{name}] stage {stage} ok ({time.time()-t:.0f}s) ===", flush=True)
     return True
 
+PROBE_INTERVAL_S = 2.0   # min seconds between GPU idle probes (tests shrink this)
+POLL_S = 0.05
+PIPE_DRAIN_S = 2.0       # after a stage exits, wait this long for its output pump before abandoning it
+BUSY_LOG_S = 30.0        # per-GPU min seconds between repeated "busy; skipped" log lines
+_print_lock = threading.Lock()
+
+
+class _Terminated(BaseException):
+    """Raised from the SIGTERM handler so the finally-block can reap children."""
+
+
+def _probe_gpus():
+    """{gpu_index: (memory_used_mb, util_pct)}. RUN_GPU_PROBE = executable script (or .py,
+    run with this interpreter) printing the nvidia-smi csv; else nvidia-smi itself."""
+    probe = os.environ.get("RUN_GPU_PROBE")
+    if probe:
+        cmd = [sys.executable, probe] if probe.endswith(".py") else [probe]
+    else:
+        cmd = ["nvidia-smi", "--query-gpu=index,memory.used,utilization.gpu",
+               "--format=csv,noheader,nounits"]
+    out = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=True).stdout
+    res = {}
+    for line in out.splitlines():
+        if line.strip():
+            i, m, u = (x.strip() for x in line.split(","))
+            res[int(i)] = (float(m), float(u))
+    return res
+
+
+def _gpu_idle(gpu, probe, idle_mem, idle_util):
+    if gpu not in probe:        # unknown GPU: fail closed
+        return False
+    mem, util = probe[gpu]
+    return mem <= idle_mem and util <= idle_util
+
+
+def _pump(proc, prefix):
+    for raw in iter(proc.stdout.readline, b""):
+        with _print_lock:
+            sys.stdout.write(f"{prefix} {raw.decode(errors='replace')}")
+            if not raw.endswith(b"\n"):
+                sys.stdout.write("\n")
+            sys.stdout.flush()
+
+
+def _kill_group(proc, sig):
+    try:
+        os.killpg(proc.pid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def run_parallel(names, stages, gpus, extra_by_stage, built_root,
+                 idle_mem=2000, idle_util=20, wait_s=600.0, results=None):
+    """One slot per GPU, one asset per slot at a time. Returns {asset: rc} (rc -1 = never
+    started because no GPU became idle within wait_s). `results` (optional dict) is filled in
+    place, so a caller still has the ledger when SIGTERM/Ctrl-C propagates out after cleanup."""
+    gpus = list(dict.fromkeys(gpus))
+    with_decompose = _with_decompose(stages)
+    slots = {g: None for g in gpus}      # gpu -> dict(name, si, proc, thread, t)
+    pending = collections.deque(names)
+    results = {} if results is None else results
+    sig = {"defer": False, "pending": None}   # signal deferral across Popen+registration
+    last_log = {}                        # key -> monotonic time of last rate-limited log line
+    last_probe = None
+    stall_since = None
+    env_base = dict(os.environ)
+    env_base.setdefault("CUDA_HOME", env_base.get("CONDA_PREFIX", ""))
+    env_base.setdefault("TORCH_CUDA_ARCH_LIST", "8.6")
+    # nvidia-smi indexes by PCI bus order; CUDA's default is fastest-first. Pin it so the GPU
+    # we probe is the GPU CUDA_VISIBLE_DEVICES hands the child.
+    env_base.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+
+    def log_limited(key, msg, file=None):
+        now = time.monotonic()
+        if key in last_log and now - last_log[key] < BUSY_LOG_S:
+            return
+        last_log[key] = now
+        with _print_lock:
+            print(msg, file=file or sys.stdout, flush=True)
+
+    def start_stage(g, slot):
+        name, stage = slot["name"], stages[slot["si"]]
+        cmd = _cmd(stage, name, g, extra_by_stage.get(stage, []), built_root,
+                   with_decompose=with_decompose)
+        env = dict(env_base)
+        env["CUDA_VISIBLE_DEVICES"] = str(g)
+        prefix = f"[{name}@gpu{g}]"
+        with _print_lock:
+            print(f"\n=== {prefix} stage={stage} ===\n{' '.join(cmd)}", flush=True)
+        # SIGTERM/SIGINT are DEFERRED across fork+registration (sig["defer"]): a handler raising
+        # between the fork and slot["proc"] would leave the child unrecorded = orphaned.
+        sig["defer"] = True
+        try:
+            try:
+                proc = subprocess.Popen(cmd, env=env, cwd=REPO, stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT, start_new_session=True)
+            except OSError as e:
+                with _print_lock:
+                    print(f"{prefix} cannot start: {e}", flush=True)
+                return False
+            slot["proc"] = proc          # alone, first: the finally-block can now see the child
+            slot["t"] = time.time()
+        finally:
+            sig["defer"] = False
+            if sig["pending"] is not None:
+                exc, sig["pending"] = sig["pending"], None
+                raise exc                # child is recorded: cleanup in run_parallel's finally kills it
+        slot["thread"] = threading.Thread(target=_pump, args=(proc, prefix), daemon=True)
+        slot["thread"].start()
+        return True
+
+    def reap_and_advance(g, slot):
+        rc = slot["proc"].poll()
+        if rc is None:
+            return
+        slot["thread"].join(timeout=PIPE_DRAIN_S)
+        if slot["thread"].is_alive():
+            # a leftover grandchild still holds the pipe: don't hang the whole run on it.
+            # (close() would block on the reader's lock; the daemon pump is abandoned.)
+            with _print_lock:
+                print(f"[run] [{slot['name']}@gpu{g}] stage exited but its output pipe is still "
+                      f"held by a leftover process; not waiting", file=sys.stderr, flush=True)
+        else:
+            slot["proc"].stdout.close()
+        name, stage = slot["name"], stages[slot["si"]]
+        prefix = f"[{name}@gpu{g}]"
+        with _print_lock:
+            if rc != 0:
+                print(f"!!! {prefix} stage {stage} FAILED (rc={rc})", flush=True)
+            else:
+                print(f"=== {prefix} stage {stage} ok ({time.time()-slot['t']:.0f}s) ===",
+                      flush=True)
+        if rc != 0:
+            results[name] = rc
+            slots[g] = None
+        elif slot["si"] + 1 < len(stages):
+            slot["si"] += 1
+            if not start_stage(g, slot):
+                results[name] = 127
+                slots[g] = None
+        else:
+            results[name] = 0
+            slots[g] = None
+
+    old_term = signal.getsignal(signal.SIGTERM)
+    old_int = signal.getsignal(signal.SIGINT)
+
+    def _on_signal(signum, frame):
+        exc = _Terminated() if signum == signal.SIGTERM else KeyboardInterrupt()
+        if sig["defer"]:                 # inside the Popen critical section: raise afterwards
+            if sig["pending"] is None:
+                sig["pending"] = exc
+            return
+        raise exc
+
+    signal.signal(signal.SIGTERM, _on_signal)
+    signal.signal(signal.SIGINT, _on_signal)
+    try:
+        while pending or any(slots.values()):
+            for g, slot in slots.items():
+                if slot:
+                    reap_and_advance(g, slot)
+            free = [g for g in gpus if slots[g] is None]
+            now = time.monotonic()
+            if pending and free and (last_probe is None or now - last_probe >= PROBE_INTERVAL_S):
+                last_probe = now
+                try:
+                    probe = _probe_gpus()
+                except Exception as e:  # fail closed: treat every GPU as busy
+                    log_limited("probe", f"[run] gpu probe failed ({e}); treating all gpus as busy",
+                                sys.stderr)
+                    probe = {}
+                for g in free:
+                    if not pending:
+                        break
+                    if not _gpu_idle(g, probe, idle_mem, idle_util):
+                        log_limited(("busy", g), f"[run] gpu {g} busy; skipped this pass")
+                        continue
+                    last_log.pop(("busy", g), None)   # state change: next busy spell logs again
+                    name = pending.popleft()
+                    slot = {"name": name, "si": 0}
+                    slots[g] = slot
+                    stall_since = None
+                    if not start_stage(g, slot):
+                        results[name] = 127
+                        slots[g] = None
+            if pending and not any(slots.values()):
+                if stall_since is None:
+                    stall_since = time.monotonic()
+                elif time.monotonic() - stall_since > wait_s:
+                    for name in pending:
+                        results[name] = -1
+                        print(f"!!! [{name}] not started: no idle GPU within {wait_s:g}s",
+                              flush=True)
+                    pending.clear()
+            else:
+                stall_since = None
+            time.sleep(POLL_S)
+    finally:
+        # cleanup must not be abortable: a 2nd signal during the SIGTERM->SIGKILL grace would
+        # skip the kill loop and orphan children that ignore SIGTERM.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        live = [s for s in slots.values() if s and s.get("proc")]
+        for s in live:
+            _kill_group(s["proc"], signal.SIGTERM)
+        deadline = time.time() + 5
+        for s in live:
+            try:
+                s["proc"].wait(timeout=max(0.1, deadline - time.time()))
+            except subprocess.TimeoutExpired:
+                _kill_group(s["proc"], signal.SIGKILL)
+                s["proc"].wait()
+            if s.get("thread") and s["thread"].is_alive():   # may be unset / never started
+                s["thread"].join(timeout=2)
+        signal.signal(signal.SIGTERM, old_term)
+        signal.signal(signal.SIGINT, old_int)
+    return results
+
 
 def _finite_min_psnr_drop(s):
     # same idea as precompute/core/cli_types.finite_float_flag (not imported: run.py is a
@@ -213,6 +433,15 @@ def main():
                          f"({','.join(STAGE_ORDER)}), each at most once (out-of-order/duplicate is rejected)")
     ap.add_argument("--gpu", type=int, default=0)
     ap.add_argument("--gpus", default="0", help="comma list for --all-assets round-robin")
+    ap.add_argument("--parallel", action="store_true",
+                    help="--all-assets: true one-process-per-GPU concurrent dispatch with a "
+                         "per-GPU idle check (default: sequential rotation)")
+    ap.add_argument("--gpu-idle-mem-mb", type=float, default=2000,
+                    help="--parallel: a GPU with memory.used above this is skipped (default 2000)")
+    ap.add_argument("--gpu-idle-util", type=float, default=20,
+                    help="--parallel: a GPU with utilization.gpu above this %% is skipped (default 20)")
+    ap.add_argument("--gpu-wait-s", type=float, default=600,
+                    help="--parallel: if no GPU is idle for this long, remaining assets fail (default 600)")
     ap.add_argument("--neutral", action="store_true",
                     help="export: allow a lone `export` to overwrite a decompose-built "
                          "(relightable) asset with the M1 neutral placeholder (default: refuse)")
@@ -265,6 +494,8 @@ def main():
     args = ap.parse_args()
     if args.asset is not None and args.all_assets:
         ap.error("argument --asset: not allowed with argument --all-assets")
+    if args.parallel and not args.all_assets:
+        ap.error("--parallel requires --all-assets")
 
     if args.asset is not None:
         args.asset = _normalize_asset(args.asset)
@@ -366,6 +597,26 @@ def main():
                   + "\n  ".join(refused.values()), file=sys.stderr, flush=True)
             names = [n for n in names if n not in refused]
         print(f"[run] {len(names)} assets over gpus {gpus}: {names}")
+        if args.parallel:
+            res, interrupted = {}, None
+            try:
+                run_parallel(names, stages, gpus, extra, built_root, args.gpu_idle_mem_mb,
+                             args.gpu_idle_util, args.gpu_wait_s, results=res)
+            except _Terminated:      # children already reaped by run_parallel's finally
+                interrupted = 143
+            except KeyboardInterrupt:
+                interrupted = 130
+            bad = {n: rc for n, rc in res.items() if rc != 0}
+            if interrupted:
+                print(f"[run] interrupted (exit {interrupted}); child process groups killed",
+                      file=sys.stderr, flush=True)
+            for n in names:
+                if n in res:
+                    print(f"[run] {n}: {'ok' if n not in bad else 'FAILED rc=%s' % bad[n]}")
+                else:
+                    print(f"[run] {n}: not completed (interrupted)" if interrupted else
+                          f"[run] {n}: FAILED rc=None")
+            sys.exit(interrupted or (1 if bad or refused else 0))
         # simple sequential round-robin (one asset per gpu at a time)
         ok = not refused
         for i, name in enumerate(names):

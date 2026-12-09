@@ -111,10 +111,12 @@ Keep our code in `godot/relight/`; record every diff to the plugin in `docs/deci
 - A separate Blackwell 5090 burn-in box exists but is **leave-alone**; the original
   sm_120/cu128 notes apply only if work ever moves there (see env.yml comments).
 - **Parallelism model = one asset per GPU** via `CUDA_VISIBLE_DEVICES` (never multi-GPU a
-  single training job — assets are small, minutes each). **Current `run.py --all-assets` is
-  SEQUENTIAL GPU rotation** (assets processed one at a time, GPU index rotated), NOT yet true
-  concurrent one-process-per-GPU dispatch — that (a `subprocess.Popen` slot pool + per-GPU
-  idle check per the trader invariant) is a TODO (code-hardening item 15, documented not built).
+  single training job — assets are small, minutes each). `run.py --all-assets` is
+  SEQUENTIAL GPU rotation by default (one asset at a time, GPU index rotated); **`--all-assets --parallel`**
+  is true concurrent dispatch: a `subprocess.Popen` slot pool, one process per GPU in `--gpus`, one asset
+  per slot, a per-GPU idle probe (nvidia-smi memory/util, fail closed) before EVERY assignment per the
+  trader invariant, one failing asset never stops the others (exit 1, per-asset ledger), SIGTERM/SIGINT
+  deferred across fork+registration then every child process group killed and reaped (exit 143/130).
 - Python 3.10+, env pinned in `precompute/env.yml`. gsplat backend.
 
 ## Coordinate systems (one conversion per producer, each in exactly one place)
@@ -147,7 +149,7 @@ precompute/
   stages/        # ingest.py train_base.py decompose.py label.py export.py transmission.py  (bake_basis = M5 stretch, not built)
   tools/         # clean_relight, vanilla_to_relight, relight_to_vanilla, refresh_baseline, carpet_export_core, ...
   tests/         # golden tests (see Validation)
-  run.py         # driver: --asset --stages --gpu, round-robin dispatch
+  run.py         # driver: --asset --stages --gpu; --all-assets [--parallel]
 godot/
   addons/gdgs/   # vendored plugin (MIT, attribute upstream)
   relight/       # our compute shaders (.glsl), GDScript glue, smoke_test.gd
@@ -200,7 +202,8 @@ docs/decisions.md  # append-only log: every architecture change + plugin diff
 ## Commands (keep current as implemented)
 ```
 python precompute/run.py --asset <name> --stages all --gpu 0      # bare name under assets/raw/
-python precompute/run.py --all-assets --stages all --gpus 0,1,2,3 # SEQUENTIAL GPU rotation (parallel dispatch = TODO)
+python precompute/run.py --all-assets --stages all --gpus 0,1,2,3 # SEQUENTIAL GPU rotation
+python precompute/run.py --all-assets --parallel --stages all --gpus 0,1,2,3 # concurrent: one asset per idle GPU
 ~/godot/godot --path godot --headless --script res://relight/tools/smoke_test.gd          # M0 data gate (cactus .ply)
 ~/godot/godot --path godot --headless --script res://relight/tools/relight_smoke.gd       # extended-asset importer/buffer gate
 ~/godot/godot --path godot --headless --script res://relight/tools/carpet_smoke.gd

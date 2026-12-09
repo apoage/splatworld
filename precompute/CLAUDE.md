@@ -20,7 +20,7 @@ only `run.py` and `stages/ingest.py` also work as bare scripts (every other modu
 | `stages/transmission.py` | Constant-per-label `trans` for grass/leaf, rewritten on the built `asset.vply` (no coord change). |
 | `tools/` | Not stages: `clean_relight`, `vanilla_to_relight`, `relight_to_vanilla`, `refresh_baseline` (cleaned-cloud baseline), `gaussian_twinkle` (normal-quality metric), `carpet_export_core` (pure half of the Blender carpet exporter). |
 | `stages/export.py` | Standard-3DGS PLY → extended schema. **Coordinate conversion happens here, exactly once.** |
-| `run.py` | Driver: `--asset --stages --gpu`; stage order `ingest,train_base,decompose,label,export,transmission`; `--all-assets` rotates GPUs sequentially (not concurrent). |
+| `run.py` | Driver: `--asset --stages --gpu`; stage order `ingest,train_base,decompose,label,export,transmission`; `--all-assets` rotates GPUs sequentially; `--all-assets --parallel` runs one asset per idle GPU concurrently (idle probe, fail-closed; SIGTERM reaps all children). |
 | `tests/` | Golden tests (ply_io, coord invariance, decompose, label, transmission, run driver, Blender carpet export, ...). Run before schema/decompose changes. |
 
 ## Gotchas / rules
