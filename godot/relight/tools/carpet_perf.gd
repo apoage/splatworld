@@ -41,6 +41,36 @@ const CarpetLoader = preload("res://relight/carpet_loader.gd")
 const RelightPass = preload("res://relight/relight_pass.gd")
 const RelightPlyLoader = preload("res://relight/relight_ply_loader.gd")
 
+const RelightEnvSH = preload("res://relight/relight_env_sh.gd")
+
+# T67 (2026-12): PERF_CONFIG selects the relight feature set timed (default `flat` = the July
+# config, byte-identical behaviour): raw | flat | envsh | trans | flash | all.
+# On a real display the viewport GPU render time is ALWAYS sampled (needed by the render-path
+# liveness gate below); PERF_GPU_TIMING=1 additionally records RenderingDevice captured
+# timestamps (per-pass names, if the engine exposes any). Headless unaffected.
+#
+# ── RENDER-PATH LIVENESS GATE (T67-rework-1, R75 MAJ-1) ───────────────────────────────
+# A perf number is only meaningful if the splats were actually rasterized. R75 reproduced a
+# silent failure: with the GDGS composite shader unloadable (`No loader found for resource ...
+# gaussian_composite.glsl`) the effect's initialize_compute_shader() returns early, nothing is
+# drawn, and the harness printed 584 fps + `CARPET_PERF_RESULT PASS` rc 0. After the timed
+# window, on a real display, `_verify_render_path` therefore REFUSES (no CARPET_PERF line, an
+# explicit `CARPET_PERF_INVALID` line, CARPET_PERF_RESULT FAIL, nonzero exit) unless:
+#   1. the GaussianCompositorEffect's `shader` and `pipeline` RIDs are valid (they stay empty
+#      when the glsl failed to load; gaussian_compositor_effect.gd initialize_compute_shader),
+#   2. the relight pass ran: RelightPass._states holds a bundle with a valid compute shader
+#      and a non-zero point count (run() returns early, building nothing, when no material is
+#      registered or the shader is missing; every PERF_CONFIG, incl. raw, dispatches it),
+#   3. viewport GPU ms per million splats >= GPU_MS_PER_MSPLAT_FLOOR. Measured real cells
+#      (T67 doc): 1.3 (far x4 camera, 1.45M) .. 2.4 ms/Mpt; the broken run was 0.05. The floor
+#      0.3 sits ~4x below the cheapest real cell and ~6x above the broken one,
+#   4. no single frame in the timed window exceeded PERF_MAX_FRAME_MS (default 1000): a
+#      multi-second stall (T67's unexplained x4 outlier, 1706 ms/frame average) is not a
+#      measurement of the renderer.
+const CONFIGS := ["raw", "flat", "envsh", "trans", "flash", "all"]
+const ENV_ASSET := "res://gs_assets/pxl_144634.vply"   # sidecar only (cost is coeff-independent)
+const FLASH_COLOR := Color(1.0, 0.95, 0.86)
+
 const HERO_A := "res://gs_assets/pxl_144634.vply"
 const HERO_B := "res://gs_assets/pxl_131945.vply"
 
@@ -87,6 +117,23 @@ var _instance_count := 0
 var _variant_count := 0
 var _render_size := Vector2i(TARGET_W, TARGET_H)   # ACTUAL window/viewport size, read back
 
+var _config := "flat"
+var _radius_mul := 1.0                # PERF_RADIUS_MUL: orbit-radius multiplier (sort- vs raster-bound probe)
+const GPU_MS_PER_MSPLAT_FLOOR := 0.3      # see the liveness-gate header; derived from measured cells
+const DEFAULT_MAX_FRAME_MS := 1000.0
+var _comp_effect: GaussianCompositorEffect
+var _max_frame_ms := 0.0
+var _last_us := 0
+var _gpu_vp := false                  # viewport GPU render time sampled (always on a real display)
+var _gpu_timing := false
+var _gpu_ms_sum := 0.0
+var _gpu_ms_n := 0
+var _ts_sum := {}                     # timestamp name -> summed ms
+var _ts_n := 0
+var _flash_on := false
+var _flash_energy := 10.0
+var _flash_range := 10.0
+
 var _stage := 0                       # 0 warm, 1 measure, 2 done
 var _frames := 0
 var _t0 := 0
@@ -95,7 +142,10 @@ var _ran := false                     # did the orbit measurement actually run?
 
 func _initialize() -> void:
 	_fps_min = _env_float("PERF_FPS_MIN", DEFAULT_FPS_MIN)
+	_radius_mul = maxf(_env_float("PERF_RADIUS_MUL", 1.0), 0.1)
 	_authoritative = DisplayServer.get_name() != "headless"
+	_gpu_vp = _authoritative
+	_gpu_timing = _authoritative and OS.get_environment("PERF_GPU_TIMING") == "1"
 
 	var root := get_root()
 	if _authoritative:
@@ -136,7 +186,8 @@ func _initialize() -> void:
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
 	we.environment = env
 	var comp := Compositor.new()
-	comp.compositor_effects = [GaussianCompositorEffect.new()]
+	_comp_effect = GaussianCompositorEffect.new()
+	comp.compositor_effects = [_comp_effect]
 	we.compositor = comp
 	root.add_child(we)
 
@@ -168,9 +219,23 @@ func _initialize() -> void:
 	# constant), no point light. Materials were set by the loader (set_materials_multi).
 	RelightPass.clear_env_sh()
 	RelightPass.clear_flashlight()
-	RelightPass.set_light(LIGHT_DIR.normalized(), LIGHT_COLOR, WRAP_POWER, AMBIENT, RelightPass.MODE_RELIT, false)
+	_config = OS.get_environment("PERF_CONFIG") if not OS.get_environment("PERF_CONFIG").is_empty() else "flat"
+	if not CONFIGS.has(_config):
+		_problems.append("PERF_CONFIG=%s not one of %s" % [_config, str(CONFIGS)])
+		_finish()
+		return
+	var mode := RelightPass.MODE_RAW if _config == "raw" else RelightPass.MODE_RELIT
+	var trans_on := _config == "trans" or _config == "all"
+	if _config == "envsh" or _config == "all":
+		RelightPass.set_env_sh(RelightEnvSH.load_coeffs(ENV_ASSET))
+	_flash_on = _config == "flash" or _config == "all"
+	RelightPass.set_light(LIGHT_DIR.normalized(), LIGHT_COLOR, WRAP_POWER, AMBIENT, mode, trans_on)
 
 	_compute_orbit(result["nodes"])
+	_flash_energy = 2.5 * (1.0 + _radius * _radius)
+	_flash_range = maxf(_radius * 4.0, 10.0)
+	if _gpu_vp:
+		RenderingServer.viewport_set_measure_render_time(root.get_viewport_rid(), true)
 
 	_cam = Camera3D.new()
 	root.add_child(_cam)
@@ -193,11 +258,17 @@ func _process(_delta: float) -> bool:
 		if _frames >= WARMUP:
 			_frames = 0
 			_t0 = Time.get_ticks_usec()
+			_last_us = _t0
 			_stage = 1
 		return false
 
 	# Timed window: one full deterministic revolution.
 	_place_cam(float(_frames) / float(ORBIT_FRAMES))
+	var now_us := Time.get_ticks_usec()
+	_max_frame_ms = maxf(_max_frame_ms, float(now_us - _last_us) / 1000.0)
+	_last_us = now_us
+	if _gpu_vp:
+		_sample_gpu()
 	_frames += 1
 	if _frames < ORBIT_FRAMES:
 		return false
@@ -206,8 +277,24 @@ func _process(_delta: float) -> bool:
 	var ms := float(elapsed_us) / 1000.0 / float(ORBIT_FRAMES)
 	var fps := 1000.0 / maxf(ms, 1e-6)
 
-	# The single machine-readable results line (count / frame-ms / fps).
+	# Refuse to publish a number from a dead render path (see the liveness-gate header).
+	if _authoritative:
+		var dead := _verify_render_path()
+		if not dead.is_empty():
+			for d in dead:
+				_problems.append("render path not live: %s" % d)
+			print("CARPET_PERF_INVALID %s (measured frame-ms=%.3f NOT a render time; no CARPET_PERF line emitted)" % ["; ".join(dead), ms])
+			_stage = 2
+			RelightPass.clear_materials()
+			RelightPass.clear_env_sh()
+			_finish()
+			return true
+
+	# Machine-readable results lines (count / frame-ms / fps, then config + GPU time).
 	print("CARPET_PERF count=%d frame-ms=%.3f fps=%.1f" % [_total_count, ms, fps])
+	print("CARPET_PERF_CFG config=%s instances=%d variants=%d radius_mul=%.2f" % [_config, _instance_count, _variant_count, _radius_mul])
+	if _gpu_vp:
+		_report_gpu()
 
 	_assert_fps(fps)
 
@@ -216,6 +303,31 @@ func _process(_delta: float) -> bool:
 	RelightPass.clear_env_sh()
 	_finish()
 	return true
+
+
+# Real-display liveness checks (see header). Returns the list of failed checks ([] = live).
+func _verify_render_path() -> Array[String]:
+	var bad: Array[String] = []
+	if _comp_effect == null or not _comp_effect.shader.is_valid() or not _comp_effect.pipeline.is_valid():
+		bad.append("GDGS compositor effect shader/pipeline RID invalid (composite glsl failed to load? check for `No loader found` ERROR)")
+	var bundles := 0
+	for k in RelightPass._states:
+		var b = RelightPass._states[k]
+		if b != null and b.shader.is_valid() and b.point_count > 0 and b.pipeline.is_valid():
+			bundles += 1
+	if bundles == 0:
+		bad.append("relight pass never dispatched (RelightPass._states has no bundle with a valid shader and point_count > 0)")
+	var gpu_ms := _gpu_ms_sum / maxf(float(_gpu_ms_n), 1.0)
+	var mpts := float(_total_count) / 1.0e6
+	if _gpu_ms_n == 0:
+		bad.append("no viewport GPU time samples")
+	elif gpu_ms < GPU_MS_PER_MSPLAT_FLOOR * mpts:
+		bad.append("viewport GPU %.3f ms for %.2fM splats = %.3f ms/Msplat < floor %.2f (nothing was rasterized)" % [
+			gpu_ms, mpts, gpu_ms / maxf(mpts, 1e-9), GPU_MS_PER_MSPLAT_FLOOR])
+	var max_ok := _env_float("PERF_MAX_FRAME_MS", DEFAULT_MAX_FRAME_MS)
+	if _max_frame_ms > max_ok:
+		bad.append("max single-frame time %.1f ms > PERF_MAX_FRAME_MS %.0f (stall in the timed window)" % [_max_frame_ms, max_ok])
+	return bad
 
 
 # ── the PERF_FPS_MIN assert-scaffold ──────────────────────────────────────────────────
@@ -390,8 +502,47 @@ func _compute_orbit(nodes: Array) -> void:
 
 func _place_cam(t: float) -> void:
 	var a := TAU * t
-	var pos := _center + Vector3(cos(a) * _radius, _radius * 0.45, sin(a) * _radius)
+	var r := _radius * _radius_mul
+	var pos := _center + Vector3(cos(a) * r, r * 0.45, sin(a) * r)
 	_cam.look_at_from_position(pos, _center, Vector3.UP)
+	if _flash_on:
+		RelightPass.set_flashlight(true, pos, (_center - pos).normalized(), FLASH_COLOR, _flash_energy,
+			_flash_range, 14.0, 24.0)
+
+
+# GPU timing (real display only). Viewport measure = whole-viewport GPU ms for the last
+# frame; RenderingDevice captured timestamps = per-pass names the engine/GDGS emitted (the
+# vendored GDGS emits none of its own, so expect only Godot's own passes; reported verbatim).
+func _sample_gpu() -> void:
+	var vp := get_root().get_viewport_rid()
+	_gpu_ms_sum += RenderingServer.viewport_get_measured_render_time_gpu(vp)
+	_gpu_ms_n += 1
+	if not _gpu_timing:
+		return
+	var rd := RenderingServer.get_rendering_device()
+	if rd == null:
+		return
+	var n := rd.get_captured_timestamps_count()
+	if n == 0:
+		return
+	_ts_n += 1
+	var prev := rd.get_captured_timestamp_gpu_time(0)
+	for i in range(1, n):
+		var t := rd.get_captured_timestamp_gpu_time(i)
+		var nm := rd.get_captured_timestamp_name(i)
+		_ts_sum[nm] = float(_ts_sum.get(nm, 0.0)) + float(t - prev) / 1.0e6
+		prev = t
+
+
+func _report_gpu() -> void:
+	var g := _gpu_ms_sum / maxf(float(_gpu_ms_n), 1.0)
+	print("CARPET_PERF_GPU viewport-gpu-ms=%.3f samples=%d max-frame-ms=%.1f" % [g, _gpu_ms_n, _max_frame_ms])
+	if not _gpu_timing:
+		return
+	if _ts_n == 0:
+		print("CARPET_PERF_TS none (RenderingDevice exposed no captured timestamps)")
+	for k in _ts_sum:
+		print("CARPET_PERF_TS name=%s ms=%.4f" % [k, float(_ts_sum[k]) / float(_ts_n)])
 
 
 # ── helpers ───────────────────────────────────────────────────────────────────────────
