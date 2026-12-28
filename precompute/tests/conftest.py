@@ -10,6 +10,8 @@ Skips are collected by our own pytest_runtest_logreport (setup/call/teardown ski
 (collection-time skip) hooks, NOT from the terminal reporter, so `-p no:terminal` cannot bypass it.
 Only a nonzero-able session is touched: exitstatus 0 -> 1; any other status (fail 1, usage 4,
 no-tests 5, ...) is left as is. Deselected tests (-k/-m) never produce a report, so they are not skips.
+Strictness is snapshotted ONCE at pytest_configure (T73): a test that later pops/zeroes REQUIRE_* in
+os.environ cannot disarm the gate for the rest of the session (nor can a late-set flag arm it).
 xfail is NOT a skip: an xfailed report carries `wasxfail` and is ignored (xfail(run=False) is a
 not-run test this hook does not catch either; the suite uses no xfail today).
 """
@@ -61,30 +63,39 @@ def _record(config, rep):
 _CONFIG = [None]
 
 
+def _session_strict():
+    """Strictness as snapshotted ONCE at pytest_configure (T73). The hooks must NOT re-read os.environ:
+    a test that pops/zeroes REQUIRE_* mid-session would otherwise silently disarm the skip-to-failure
+    gate for every later test."""
+    cfg = _CONFIG[0]
+    return bool(cfg is not None and getattr(cfg, "_strict_snapshot", False))
+
+
 def pytest_configure(config):
     config._strict_skips = []
+    config._strict_snapshot = _strict()  # the ONE read of the environment
     _CONFIG[0] = config
 
 
 def pytest_runtest_logreport(report):
     # skips surface in ANY phase: setup (skipif/skip marks, fixture skip), call, and teardown
     # (pytest.skip() in fixture teardown yields a skipped teardown report; pytest counts it too)
-    if _strict() and report.when in ("setup", "call", "teardown"):
+    if _session_strict() and report.when in ("setup", "call", "teardown"):
         _record(_CONFIG[0], report)
 
 
 def pytest_collectreport(report):
-    if _strict():
+    if _session_strict():
         _record(_CONFIG[0], report)
 
 
 def pytest_sessionfinish(session, exitstatus):
-    if _strict() and exitstatus == 0 and session.config._strict_skips:
+    if _session_strict() and exitstatus == 0 and session.config._strict_skips:
         session.exitstatus = 1
 
 
 def pytest_terminal_summary(terminalreporter, exitstatus, config):
-    if not _strict():
+    if not getattr(config, "_strict_snapshot", False):
         return
     entries = config._strict_skips
     if entries:

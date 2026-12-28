@@ -29,8 +29,9 @@ class_name ScatterCore
 const SCHEMA := "splat_carpet 1"
 const FRAME := "godot"
 
-# A config over this many points is FLAGGED (not silently OK). Matches the CLAUDE.md
-# perf target (≤1.5M visible splats @ 1080p); task 3b measured 277 fps at 1.45M.
+# A config over this many points is FLAGGED (not silently OK). The measured budget lives in
+# docs/2026-12-06-perf-remeasure.md; CLAUDE.md sets no fixed cap, only "as many visible
+# splats as possible" at 60 fps. Mirrors carpet_export_core.BUDGET_GREEN.
 const BUDGET_GREEN := 1500000
 
 # Saturation cap (Poisson dart-throw attempts). ~30× the requested count is the

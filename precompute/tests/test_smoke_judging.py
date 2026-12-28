@@ -71,14 +71,16 @@ def test_relight_smoke_good_fixture_passes(tmp_path):
 @needs_godot
 @pytest.mark.parametrize("name,mut,needle", [
     ("nan_x", {"xyz": lambda a: a.__setitem__((3, 0), np.nan)}, "non-finite 'x' at vertex 3"),
-    ("nan_scale", {"scale": lambda a: a.__setitem__((5, 1), np.nan)}, "non-finite"),
-    ("neg_inf_scale", {"scale": lambda a: a.__setitem__((5, 1), -np.inf)}, "non-finite"),
+    ("nan_scale", {"scale": lambda a: a.__setitem__((5, 1), np.nan)}, "non-finite 'scale_1' at vertex 5"),
+    ("neg_inf_scale", {"scale": lambda a: a.__setitem__((5, 1), -np.inf)}, "non-finite 'scale_1' at vertex 5"),
     ("nan_opacity", {"opacity": lambda a: a.__setitem__(6, np.nan)}, "non-finite 'opacity' at vertex 6"),
-    ("inf_scale", {"scale": lambda a: a.__setitem__((5, 1), np.inf)}, "non-finite"),
-    ("nan_rot", {"rot": lambda a: a.__setitem__((7, 2), np.nan)}, "non-finite"),
-    ("zero_quat", {"rot": lambda a: a.__setitem__((9, slice(None)), 0.0)}, "non-finite derived geometry"),
-    ("scale_200", {"scale": lambda a: a.__setitem__((11, 0), 200.0)}, "scale"),
-    ("absurd_scale_20", {"scale": lambda a: a.__setitem__((11, 0), 20.0)}, "absurd scale"),
+    ("inf_scale", {"scale": lambda a: a.__setitem__((5, 1), np.inf)}, "non-finite 'scale_1' at vertex 5"),
+    ("nan_rot", {"rot": lambda a: a.__setitem__((7, 2), np.nan)}, "non-finite 'rot_2' at vertex 7"),
+    ("zero_quat", {"rot": lambda a: a.__setitem__((9, slice(None)), 0.0)}, "non-finite derived geometry (scale/rot/pos overflow) at vertex 9 (field 'cov_xx')"),
+    ("scale_200", {"scale": lambda a: a.__setitem__((11, 0), 200.0)},
+     "non-finite derived geometry (scale/rot/pos overflow) at vertex 11 (field 'cov_xx')"),
+    ("absurd_scale_20", {"scale": lambda a: a.__setitem__((11, 0), 20.0)},
+     "1 splats with absurd scale (covariance diagonal"),
 ])
 def test_relight_smoke_refuses_bad_geometry(tmp_path, name, mut, needle):
     p = _write_vply(tmp_path / f"{name}.vply", **mut)

@@ -220,7 +220,7 @@ func _initialize() -> void:
 		if bad > 0:
 			problems.append("%d non-finite / bad-label splats" % bad)
 		if geom_nonfinite > 0:
-			problems.append("%d splats with non-finite position/covariance (non-finite xyz/scale/rot or zero-norm quaternion)" % geom_nonfinite)
+			problems.append("%d splats with non-finite position/covariance/opacity (non-finite xyz/scale/rot/opacity or zero-norm quaternion)" % geom_nonfinite)
 		if geom_absurd > 0:
 			problems.append("%d splats with absurd scale (covariance diagonal > %.0f, linear scale > %.0f)" % [geom_absurd, MAX_COV_DIAG, MAX_LINEAR_SCALE])
 

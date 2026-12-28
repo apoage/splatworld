@@ -101,8 +101,9 @@ REQUIRED_PROPS = tuple(n for n, _t in _schema.field_layout(0) if n not in _OPTIO
 # name -> numpy dtype STRING, the form `ply_header.parse_header` reports property types in.
 SCHEMA_PROP_TYPES = {n: _ply_header.PLY_TO_NP[t] for n, t in _schema.field_layout(0)}
 
-# Perf budget (CLAUDE.md: <=1.5M visible splats @1080p; task 3b measured 277 fps at
-# 1.45M). Mirrors ScatterCore.BUDGET_GREEN. Over-budget is FLAGGED in metrics, not an
+# Perf budget flag threshold (the measured budget lives in docs/2026-12-06-perf-remeasure.md;
+# CLAUDE.md sets no fixed splat cap, only "as many visible splats as possible" at 60 fps).
+# Mirrors ScatterCore.BUDGET_GREEN. Over-budget is FLAGGED in metrics, not an
 # error — the owner may knowingly author a big scene and cull later (task 7).
 BUDGET_GREEN = 1_500_000
 

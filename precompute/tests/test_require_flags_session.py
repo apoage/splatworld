@@ -18,6 +18,9 @@ import require_flags
 
 HERE = Path(__file__).resolve().parent
 FLAGS = ("REQUIRE_BLENDER", "REQUIRE_GODOT", "REQUIRE_CUDA")
+# T73: every subprocess pytest below is bounded (these runs touch tiny temp files; a hang is RED, not a
+# frozen lease). subprocess.run(timeout=) kills the child and raises TimeoutExpired -> the test fails.
+RUN_TIMEOUT_S = 120
 
 IMPORTORSKIP = (
     "import pytest\n"
@@ -52,7 +55,8 @@ def _pytest(tmp_path, args=(), flags=None, conftest_edit=None, files=None):
            "--rootdir", str(tmp_path), *args]
     if "--co" not in args and not any(a.endswith(".py") for a in args):
         cmd.append(str(tmp_path))
-    return subprocess.run(cmd, cwd=tmp_path, env=env, capture_output=True, text=True)
+    return subprocess.run(cmd, cwd=tmp_path, env=env, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, timeout=RUN_TIMEOUT_S)
 
 
 def _run(tmp_path, body, args=(), **flags):
@@ -68,14 +72,18 @@ def test_a_flag_unset_skip_is_allowed(tmp_path):
     assert r.returncode == 0, _out(r)
 
 
-def test_b_require_cuda_importorskip_fails_and_names_nodeid(tmp_path):
-    r = _run(tmp_path, IMPORTORSKIP, REQUIRE_CUDA="1")
+@pytest.mark.parametrize("flag", FLAGS)
+def test_b_each_flag_alone_importorskip_fails_and_names_nodeid(tmp_path, flag):
+    """T73: each REQUIRE_* flag by ITSELF (the other two unset) turns an importorskip into a failure."""
+    assert [k for k in FLAGS if k != flag]  # the other two are removed from the child env by _pytest
+    r = _run(tmp_path, IMPORTORSKIP, **{flag: "1"})
     assert r.returncode != 0, _out(r)
     assert "test_tmp_case.py::test_a" in _out(r) and "nonexistent_module_xyz" in _out(r)
 
 
-def test_c_require_godot_plain_skip_fails(tmp_path):
-    r = _run(tmp_path, PLAINSKIP, REQUIRE_GODOT="1")
+@pytest.mark.parametrize("flag", FLAGS)
+def test_c_each_flag_alone_plain_skip_fails(tmp_path, flag):
+    r = _run(tmp_path, PLAINSKIP, **{flag: "1"})
     assert r.returncode != 0, _out(r)
     assert "test_tmp_case.py::test_b" in _out(r) and "because-reasons" in _out(r)
 
@@ -128,10 +136,11 @@ def test_c4_xfail_is_not_a_skip(tmp_path):
     assert "3 xfailed" in r.stdout, _out(r)
 
 
-def test_d_flag_zero_or_empty_allows_skips(tmp_path):
+@pytest.mark.parametrize("flag", FLAGS)
+def test_d_flag_zero_or_empty_allows_skips(tmp_path, flag):
     for v in ("0", ""):
-        r = _run(tmp_path, PLAINSKIP, REQUIRE_BLENDER=v)
-        assert r.returncode == 0, (v, _out(r))
+        r = _run(tmp_path, PLAINSKIP, **{flag: v})
+        assert r.returncode == 0, (flag, v, _out(r))
 
 
 def test_h_no_terminal_plugin_cannot_bypass(tmp_path):
@@ -175,7 +184,8 @@ def test_k_allowlist_nodeid_is_cwd_independent(tmp_path):
     env.update(REQUIRE_CUDA="1", PYTHONDONTWRITEBYTECODE="1")
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
                         "--rootdir", str(tmp_path), "sub"],
-                       cwd=tmp_path, env=env, capture_output=True, text=True)
+                       cwd=tmp_path, env=env, capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL, timeout=RUN_TIMEOUT_S)
     assert r.returncode == 0, _out(r)
 
 
@@ -287,3 +297,52 @@ def test_q_inert_without_flag_summary_identical(tmp_path):
     assert r1.returncode == r2.returncode == 0, (_out(r1), _out(r2))
     assert norm(r1.stdout) == norm(r2.stdout)
     assert "SKIPPED-UNDER-REQUIRE" not in r1.stdout
+
+
+# --- T73: the REQUIRE_* strictness is snapshotted ONCE at pytest_configure ---------------------------------
+# A test that pops/zeroes the flags from os.environ used to switch the hooks off for the rest of the
+# session (they re-read os.environ per report), silently turning later skips into passes.
+def _mutator(how):
+    return {
+        "pop": "    for k in KEYS:\n        os.environ.pop(k, None)\n",
+        "zero": "    for k in KEYS:\n        os.environ[k] = '0'\n",
+        "empty": "    for k in KEYS:\n        os.environ[k] = ''\n",
+    }[how]
+
+
+def _env_mutating_suite(how, skip_in_same_test=False):
+    head = ("import os\nimport pytest\n"
+            "KEYS = ('REQUIRE_BLENDER', 'REQUIRE_GODOT', 'REQUIRE_CUDA')\n")
+    if skip_in_same_test:
+        return {"test_tmp_case.py": head + "def test_a_mutate_then_skip():\n" + _mutator(how)
+                + "    pytest.skip('same-test-skip')\n"}
+    return {"test_tmp_case.py": head + "def test_a_mutate():\n" + _mutator(how)
+            + "def test_b_later_skip():\n    pytest.skip('after-env-mutation')\n",
+            }
+
+
+@pytest.mark.parametrize("how", ["pop", "zero", "empty"])
+@pytest.mark.parametrize("flag", FLAGS)
+def test_r_env_mutation_by_an_earlier_test_does_not_disable_the_gate(tmp_path, flag, how):
+    r = _pytest(tmp_path, flags={flag: "1"}, files=_env_mutating_suite(how))
+    assert r.returncode == 1, _out(r)
+    assert "SKIPPED-UNDER-REQUIRE test_tmp_case.py::test_b_later_skip" in r.stdout, _out(r)
+    assert "after-env-mutation" in r.stdout, _out(r)
+
+
+@pytest.mark.parametrize("how", ["pop", "zero", "empty"])
+def test_r2_env_mutation_then_skip_in_the_same_test_still_fails(tmp_path, how):
+    r = _pytest(tmp_path, flags={"REQUIRE_CUDA": "1"},
+                files=_env_mutating_suite(how, skip_in_same_test=True))
+    assert r.returncode == 1, _out(r)
+    assert "SKIPPED-UNDER-REQUIRE test_tmp_case.py::test_a_mutate_then_skip" in r.stdout, _out(r)
+
+
+def test_r3_flag_set_only_mid_session_does_not_arm_the_gate(tmp_path):
+    """The snapshot is taken at configure: strictness is the environment the session STARTED with."""
+    body = ("import os\nimport pytest\n"
+            "def test_a_set():\n    os.environ['REQUIRE_CUDA'] = '1'\n"
+            "def test_b_skip():\n    pytest.skip('late-flag')\n")
+    r = _pytest(tmp_path, files={"test_tmp_case.py": body})
+    assert r.returncode == 0, _out(r)
+    assert "SKIPPED-UNDER-REQUIRE" not in r.stdout, _out(r)
