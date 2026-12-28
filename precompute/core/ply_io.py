@@ -282,7 +282,9 @@ class _sigterm_guard:
                                 # behaves identically (mutation-proved: no test distinguishes).
     _main_depth = 0
     _prev = None
-    _pending = False            # backstop: a Terminated was caught inside AtomicPublish.__del__
+    _pending = False            # a SIGTERM was DEFERRED while AtomicPublish.__del__ ran (handler) and is
+                                # not yet honoured; honoured exactly once: whoever consumes it (handler,
+                                # acquire, release) clears it, and the delayed re-send checks it
     _orphans = []               # one entry per dropped un-committed publish holding a main hold;
                                 # list.append is atomic, so any thread's __del__ may add (lock-free)
 
@@ -313,6 +315,8 @@ class _sigterm_guard:
     @staticmethod
     def _send_sigterm_later() -> None:
         time.sleep(0.005)               # let the finalizer return first
+        if not _sigterm_guard._pending:
+            return                      # already honoured (release/acquire/handler consumed it)
         try:
             os.kill(os.getpid(), signal.SIGTERM)
         except BaseException:
@@ -320,22 +324,19 @@ class _sigterm_guard:
 
     @classmethod
     def _redeliver(cls) -> None:
-        """Called from AtomicPublish.__del__ after it caught (and so consumed) a Terminated:
-        record the backstop flag and have a raw `_thread` (no threading-module locks, so safe
-        from a finalizer) re-send SIGTERM to the process a few ms later. A re-send issued
-        from the finalizer itself would fire at the very next eval-breaker, i.e. still INSIDE
-        __del__, and be swallowed again. No guard lock, no disposition change: the guard
-        handler (or, if already restored, the default action) takes the signal. A Terminated
-        landing in here just retries (flag first)."""
-        for _ in range(3):
-            try:
-                cls._pending = True
-                _thread.start_new_thread(cls._send_sigterm_later, ())
-                return
-            except Terminated:
-                continue
-            except BaseException:
-                return
+        """Called by the guard handler when SIGTERM landed while AtomicPublish.__del__ was on the
+        stack (raising there would be swallowed by the interpreter): record the `_pending` flag
+        and have a raw `_thread` (no threading-module locks, so safe from a handler/finalizer)
+        re-send SIGTERM a few ms later, once the finalizer has returned. The re-send is skipped
+        if `_pending` was consumed meanwhile (release/acquire/handler), so one SIGTERM is
+        honoured once. No guard lock, no disposition change: the guard handler (or, if already
+        restored, the default action) takes the re-sent signal. Runs only under the __del__
+        frame, where a nested SIGTERM defers again, so it cannot raise Terminated."""
+        try:
+            cls._pending = True
+            _thread.start_new_thread(cls._send_sigterm_later, ())
+        except BaseException:
+            pass
 
     @classmethod
     def acquire(cls) -> bool:
@@ -382,6 +383,9 @@ class _sigterm_guard:
                 _sigterm_guard._redeliver()
                 return
             f = f.f_back
+        # this signal IS the honour: clear a deferred flag so the backstop (and the pending
+        # re-send, which checks it) cannot honour the same SIGTERM a second time (T45e/F2)
+        _sigterm_guard._pending = False
         raise Terminated(128 + signum)
 
 
@@ -455,34 +459,22 @@ class AtomicPublish:
         # (a finalizer can run at ANY bytecode, on ANY thread, inside the guard's locked
         # region: R48-01/02). A dropped publish that still holds a main-thread guard hold is
         # recorded in the lock-free `_orphans` list; the next main-thread acquire/release
-        # reclaims the hold (R51-02). A SIGTERM that lands while this runs raises Terminated
-        # here, which the interpreter would swallow: it is caught, and the signal is RE-SENT
-        # to ourselves (`_redeliver`) so the guard handler re-fires after we return (T45d).
+        # reclaims the hold (R51-02). SIGTERM can never raise inside this finalizer: the guard
+        # handler walks the stack, sees this frame and DEFERS (flag + delayed raw-thread
+        # re-send, `_redeliver`; T45d), so there is nothing to catch here (T45e).
         try:
-            try:
-                if getattr(self, "_guarded", False) and getattr(self, "_token", False):
-                    _sigterm_guard._orphans.append(1)
-                    self._guarded = False
-                terminated = False
-                for tmp, _ in list(getattr(self, "_staged", ())):
-                    for _attempt in range(2):          # retry once if SIGTERM interrupted the rm
-                        try:
-                            _remove_quiet(tmp)
-                            break
-                        except Terminated:
-                            terminated = True
-                        except BaseException:
-                            break
-                    _STAGING.discard(os.path.abspath(tmp))
-                    _SYNCED.discard(os.path.abspath(tmp))
-            except Terminated:
-                terminated = True
-            except BaseException:
-                pass
-            if terminated:
-                _sigterm_guard._redeliver()
+            if getattr(self, "_guarded", False) and getattr(self, "_token", False):
+                _sigterm_guard._orphans.append(1)
+                self._guarded = False
+            for tmp, _ in list(getattr(self, "_staged", ())):
+                try:
+                    _remove_quiet(tmp)
+                except BaseException:
+                    pass
+                _STAGING.discard(os.path.abspath(tmp))
+                _SYNCED.discard(os.path.abspath(tmp))
         except BaseException:
-            _sigterm_guard._pending = True            # Terminated landed in the handlers above
+            pass
 
     def _register(self, path) -> str:
         self._guard()
@@ -816,5 +808,11 @@ def read_decompose_ply(path: str) -> dict:
     base["normal"] = np.stack([arr["nx"], arr["ny"], arr["nz"]], -1).astype(np.float32)
     base["rough"] = arr["rough"].astype(np.float32)
     if _DECOMPOSE_LABEL in names:
+        # same uchar check as read_asset_ply (R78): a float/int label wraps via .astype(uint8)
+        # (300.7 -> 44) and used to launder through export as a real label
+        if arr.dtype[_DECOMPOSE_LABEL] != np.dtype("u1"):
+            raise ValueError(
+                f"{path}: property 'label' has PLY dtype {arr.dtype[_DECOMPOSE_LABEL].str!r}, "
+                f"expected uchar (uint8)")
         base["label"] = arr[_DECOMPOSE_LABEL].astype(np.uint8)
     return base

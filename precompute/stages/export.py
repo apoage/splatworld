@@ -38,6 +38,7 @@ import numpy as np
 
 from precompute.core import ply_io, schema
 from precompute.core.gaussmath import quat_to_rotmat
+from precompute.core.geometry_gate import finite_geometry_problems
 
 
 def _sigmoid(x):
@@ -205,15 +206,8 @@ def main():
     # isfinite (NOT isnan): Inf in xyz/scale/rot shipped before. Runs BEFORE prune/any
     # write; a refusal exits nonzero, leaves a prior asset.ply untouched, and records the
     # reason in metrics_export_refused.json (never the "ok" metrics_export.json).
-    bad = []
-    for key in ("xyz", "scale", "rot"):
-        arr = np.asarray(g[key])
-        if arr.size and not bool(np.isfinite(arr).all()):
-            bad.append(f"{key}: {int((~np.isfinite(arr)).any(axis=-1).sum())} non-finite row(s)")
-    if not bad and np.asarray(g["rot"]).size:
-        qn = np.linalg.norm(np.asarray(g["rot"], np.float64), axis=1)
-        if bool((qn <= 0.0).any()):
-            bad.append(f"rot: {int((qn <= 0.0).sum())} zero-norm quaternion(s)")
+    # Shared with vanilla_to_relight and the vanilla writer (core.geometry_gate, T72).
+    bad = finite_geometry_problems(g["xyz"], g["scale"], g["rot"])
     if bad:
         _refuse(args.out, "non-finite/degenerate geometry: " + "; ".join(bad))
 
