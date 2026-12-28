@@ -565,3 +565,286 @@ def test_ingest_refused_asset_makes_parallel_exit_nonzero(env, monkeypatch, caps
     r = env.records()
     assert set(r) == {"b", "c"}
     assert "SKIPPING ingest-refused" in capsys.readouterr().err
+
+
+# ---- T44b (R81 follow-ups) ----
+
+def test_sequential_children_pin_pci_bus_order_even_if_inherited(env, monkeypatch):
+    """MINOR-1: an inherited FASTEST_FIRST must not survive; nvidia-smi index N == CVD N."""
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "FASTEST_FIRST")
+    seen = []
+
+    class D:
+        returncode = 0
+
+    def fake_run(cmd, env=None, cwd=None):
+        seen.append(env["CUDA_DEVICE_ORDER"])
+        return D()
+    monkeypatch.setattr(run.subprocess, "run", fake_run)
+    assert env.go("--all-assets", "--gpus", "0,1", "--stages", "export", "--neutral",
+                  "--out-root", str(env.tmp / "out")) == 0
+    assert seen == ["PCI_BUS_ID"] * 3
+    seen.clear()
+    assert env.go("--asset", "a", "--stages", "export", "--neutral",
+                  "--out-root", str(env.tmp / "out")) == 0
+    assert seen == ["PCI_BUS_ID"]
+
+
+def test_parallel_children_override_inherited_device_order(env, monkeypatch):
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "FASTEST_FIRST")
+    env.cfg["sleep"] = 0.1
+    assert env.go("--all-assets", "--parallel", "--gpus", "0,1", "--stages", "export",
+                  "--out-root", str(env.tmp / "out")) == 0
+    assert {x["order"] for x in env.records().values()} == {"PCI_BUS_ID"}
+
+
+SCN = textwrap.dedent('''
+    import os, signal, subprocess, sys, time
+    rec, stage, name, modes = sys.argv[1:5]
+    mode = dict(kv.split("=") for kv in modes.split(","))[name]
+    def w(suffix, v):
+        open(f"{rec}.{suffix}.{name}.{stage}", "w").write(str(v))
+    if mode == "ign":
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    if mode == "honour":
+        def h(*a):
+            w("term", 1)
+            os._exit(0)
+        signal.signal(signal.SIGTERM, h)
+    dn = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if mode == "leave" and stage == "export":      # finished stage leaves a grandchild behind
+        gc = subprocess.Popen(["sleep", "60"], **dn)
+        w("gc", gc.pid)
+        sys.exit(0)
+    if mode == "gcign":                            # TERM-ignoring grandchild, leader dies on TERM
+        gc = subprocess.Popen([sys.executable, "-c",
+            "import signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);time.sleep(60)"], **dn)
+        w("gc", gc.pid)
+    w("pid", os.getpid())
+    time.sleep(60)
+''')
+
+
+def _scn(env, modes, stages, sig=signal.SIGTERM, files=("pid",), settle=0.6, gpus="0,1",
+         timeout=20):
+    """Run run.py --parallel in a subprocess over SCN fake stages, wait for `files` of every
+    asset to exist, send `sig`, return (rc, seconds_to_exit, err, alive_pids, found)."""
+    (env.tmp / "scn.py").write_text(SCN)
+    drv = env.tmp / "drv_scn.py"
+    drv.write_text(textwrap.dedent(f'''
+        import sys
+        sys.path.insert(0, {REPO!r})
+        from precompute import run
+        run.RAW = {run.RAW!r}
+        run.PROBE_INTERVAL_S = 0.05
+        run._cmd = lambda stage, name, gpu, extra, built_root, with_decompose=False: [
+            sys.executable, {str(env.tmp / "scn.py")!r}, {env.rec!r}, stage, name, {modes!r}]
+        sys.argv = ["run.py", "--all-assets", "--parallel", "--gpus", {gpus!r}, "--stages",
+                    {stages!r}, "--out-root", {str(env.tmp / "out")!r}]
+        run.main()
+    '''))
+    names = sorted(dict(kv.split("=") for kv in modes.split(",")))
+    last = stages.split(",")[-1]
+    p = subprocess.Popen([sys.executable, str(drv)], stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True, start_new_session=True)
+    found = {}
+    try:
+        def gather():
+            res = {}
+            for n in names:
+                for f in files:
+                    st = last if f == "pid" else "export" if stages.startswith("export") and \
+                        f == "gc" and "," in stages else last
+                    path = f"{env.rec}.{f}.{n}.{st}"
+                    if os.path.exists(path) and open(path).read():
+                        res[(n, f)] = int(open(path).read())
+            return res
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            found = gather()
+            if len(found) == len(names) * len(files):
+                break
+            time.sleep(0.05)
+        assert len(found) == len(names) * len(files), found
+        time.sleep(settle)
+        t = time.time()
+        p.send_signal(sig)
+        out, err = p.communicate(timeout=timeout)
+        took = time.time() - t
+        time.sleep(0.3)
+        return p.returncode, took, err, _alive(list(found.values())), found
+    finally:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        for pid in _alive(list(found.values())):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def test_signal_kills_leftover_grandchild_of_finished_stage(env):
+    """MINOR-2a: stage 1 (export) exited rc 0 leaving a grandchild; the group of a FINISHED
+    stage must still be killed on SIGTERM (stage 2 is running)."""
+    import shutil
+    shutil.rmtree(os.path.join(run.RAW, "c"))
+    # files: pid of the running stage 2, gc of the finished stage 1 (named ...export)
+    rc, took, err, alive, found = _scn(env, "a=leave,b=leave", "export,transmission",
+                                       files=("pid", "gc"))
+    gcs = [pid for (n, f), pid in found.items() if f == "gc"]
+    assert len(gcs) == 2
+    assert rc == 143, err
+    assert [p for p in alive if p in gcs] == [], "grandchild of a finished stage survived SIGTERM"
+    assert alive == []
+
+
+def test_sigterm_ignoring_grandchild_of_live_stage_is_sigkilled(env):
+    """MINOR-2b: leader dies on SIGTERM, a TERM-ignoring grandchild in the same group must be
+    SIGKILLed after the grace (no orphan), per GROUP not per leader."""
+    import shutil
+    shutil.rmtree(os.path.join(run.RAW, "c"))
+    rc, took, err, alive, found = _scn(env, "a=gcign,b=gcign", "export", files=("pid", "gc"))
+    assert rc == 143, err
+    assert alive == [], f"TERM-ignoring grandchild orphaned: {alive}"
+    assert took < 9
+
+
+def test_cleanup_sigterms_every_group_and_is_time_bounded(env):
+    """MINOR-5 M12/M15: a TERM-ignoring child makes cleanup wait out the grace; the OTHER child
+    must still have received SIGTERM (its handler marker) rather than being SIGKILLed later,
+    and the exit is bounded."""
+    import shutil
+    shutil.rmtree(os.path.join(run.RAW, "c"))
+    rc, took, err, alive, found = _scn(env, "a=ign,b=honour", "export")
+    assert rc == 143, err
+    assert os.path.exists(f"{env.rec}.term.b.export"), "2nd child never got SIGTERM"
+    assert alive == [] and took < 9
+
+
+def test_cleanup_exit_fast_when_children_honour_sigterm(env):
+    import shutil
+    shutil.rmtree(os.path.join(run.RAW, "c"))
+    rc, took, err, alive, found = _scn(env, "a=honour,b=honour", "export")
+    assert rc == 143 and alive == [] and took < 3, (rc, took, err)
+
+
+def test_gpus_dup_runs_one_asset_at_a_time(env):
+    """MINOR-5 M1: --gpus 0,0 is ONE slot: never two assets on a GPU at once."""
+    env.cfg["sleep"] = 0.4
+    assert env.go("--all-assets", "--parallel", "--gpus", "0,0", "--stages", "export",
+                  "--out-root", str(env.tmp / "out")) == 0
+    rs = sorted(env.records().values(), key=lambda x: x["t0"])
+    assert len(rs) == 3 and {x["gpu"] for x in rs} == {"0"}
+    for x, y in zip(rs, rs[1:]):
+        assert y["t0"] >= x["t1"] - 0.02
+
+
+def test_handlers_restored_to_baseline_after_normal_and_interrupted(env, monkeypatch):
+    """MINOR-5 M5: compare with FIXED baselines (not a snapshot another test may have polluted)."""
+    for s, h in ((signal.SIGTERM, signal.SIG_DFL), (signal.SIGINT, signal.default_int_handler)):
+        old = signal.getsignal(s)
+        signal.signal(s, h)
+    try:
+        env.cfg["sleep"] = 0.1
+        assert env.go("--all-assets", "--parallel", "--gpus", "0,1", "--stages", "export",
+                      "--out-root", str(env.tmp / "out")) == 0
+        assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+        assert signal.getsignal(signal.SIGINT) == signal.default_int_handler
+        env.cfg["sleep"] = 30
+        monkeypatch.setenv("QUIET_STAGE", "1")
+        _selfsig_popen(monkeypatch, env, signal.SIGTERM, nth=1)
+        assert env.go("--all-assets", "--parallel", "--gpus", "0,1", "--stages", "export",
+                      "--out-root", str(env.tmp / "out")) == 143
+        assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+        assert signal.getsignal(signal.SIGINT) == signal.default_int_handler
+    finally:
+        for pid in _fake_procs(env):
+            os.kill(pid, signal.SIGKILL)
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+
+
+def test_short_gpu_wait_does_not_fail_idle_gpus(env, monkeypatch):
+    """MINOR-3: the stall clock starts only after a probe found every GPU busy. With idle GPUs and
+    --gpu-wait-s 1 < probe interval, assets waiting for the next probe must still run."""
+    monkeypatch.setattr(run, "PROBE_INTERVAL_S", 1.5)
+    env.cfg["sleep"] = 0.2
+    code = env.go("--all-assets", "--parallel", "--gpus", "0", "--stages", "export",
+                  "--gpu-wait-s", "1", "--out-root", str(env.tmp / "out"))
+    assert code == 0
+    assert set(env.records()) == {"a", "b", "c"}
+
+
+@pytest.mark.parametrize("flag", ["--gpu-wait-s", "--gpu-idle-mem-mb", "--gpu-idle-util"])
+@pytest.mark.parametrize("val", ["nan", "inf", "-inf", "-1", "abc"])
+def test_numeric_flags_reject_non_finite_and_negative(env, capsys, flag, val):
+    with pytest.raises(SystemExit) as ei:
+        sys.argv = ["run.py", "--all-assets", "--parallel", flag, val]
+        run.main()
+    assert ei.value.code == 2
+    assert flag in capsys.readouterr().err
+
+
+def test_gpu_wait_s_zero_rejected(env, capsys):
+    with pytest.raises(SystemExit) as ei:
+        sys.argv = ["run.py", "--all-assets", "--parallel", "--gpu-wait-s", "0"]
+        run.main()
+    assert ei.value.code == 2 and "--gpu-wait-s" in capsys.readouterr().err
+
+
+def test_desktop_gpu_unusable_by_default_but_baseline_mode_works(env, capsys):
+    """MINOR-6: a display GPU idles at ~3.8 GB. Default stays fail-closed; the opt-in
+    --gpu-idle-baseline compares against memory sampled at start."""
+    env.csv.write_text("0, 3800, 6\n")
+    env.cfg["sleep"] = 0.1
+    _args = ["--all-assets", "--parallel", "--gpus", "0", "--stages", "export",
+             "--out-root", str(env.tmp / "out")]
+    assert env.go(*_args, "--gpu-wait-s", "1") == 1
+    assert env.records() == {}
+    assert env.go(*_args, "--gpu-wait-s", "3", "--gpu-idle-baseline") == 0
+    assert set(env.records()) == {"a", "b", "c"}
+
+
+def test_baseline_mode_still_sees_new_load_and_fails_closed(env, capsys):
+    import threading
+    env.csv.write_text("0, 3800, 6\n")
+    env.cfg["sleeps"] = {"a": 0.6}
+    env.cfg["sleep"] = 0.1
+
+    def flip():
+        deadline = time.time() + 8
+        while time.time() < deadline and not os.path.exists(f"{env.rec}.pid.a"):
+            time.sleep(0.02)
+        env.csv.write_text("0, 9800, 6\n")       # someone else grabbed 6 GB: busy vs baseline
+    th = threading.Thread(target=flip)
+    th.start()
+    code = env.go("--all-assets", "--parallel", "--gpus", "0", "--stages", "export",
+                  "--gpu-wait-s", "1.5", "--gpu-idle-baseline", "--out-root", str(env.tmp / "out"))
+    th.join()
+    assert code == 1 and set(env.records()) == {"a"}
+    # no baseline (first probe garbage) -> nothing runs
+    env.csv.write_text("garbage\n")
+    assert env.go("--all-assets", "--parallel", "--gpus", "0", "--stages", "export",
+                  "--gpu-wait-s", "1", "--gpu-idle-baseline", "--out-root",
+                  str(env.tmp / "out2")) == 1
+
+
+def test_baseline_mode_gpu_without_baseline_is_not_idle(env):
+    """A GPU absent from the first good probe has no baseline -> never idle (fail closed),
+    even when it shows up quiet in a later probe."""
+    import threading
+    env.csv.write_text("1, 3800, 0\n")
+    env.cfg["sleep"] = 0.2
+
+    def flip():
+        time.sleep(0.4)
+        env.csv.write_text("0, 10, 0\n1, 3800, 0\n")
+    th = threading.Thread(target=flip)
+    th.start()
+    code = env.go("--all-assets", "--parallel", "--gpus", "0,1", "--stages", "export",
+                  "--gpu-wait-s", "1", "--gpu-idle-baseline", "--out-root", str(env.tmp / "out"))
+    th.join()
+    assert code == 0
+    assert {x["gpu"] for x in env.records().values()} == {"1"}

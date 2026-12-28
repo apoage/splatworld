@@ -157,6 +157,9 @@ def run_asset(name, stages, gpu, extra_by_stage, built_root):
     env["CUDA_VISIBLE_DEVICES"] = str(gpu)
     env.setdefault("CUDA_HOME", env.get("CONDA_PREFIX", ""))
     env.setdefault("TORCH_CUDA_ARCH_LIST", "8.6")
+    # nvidia-smi / --gpus indexes are PCI order; force it so CUDA_VISIBLE_DEVICES=N is that GPU
+    # (an inherited FASTEST_FIRST must not survive).
+    env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
     # The `label` stage operates ON decompose.vply, so ANY run that includes label must
     # also drive export from decompose (--from-decompose + --env-sh) — otherwise export
     # takes the neutral train_base path, blankets --label, and silently discards the
@@ -206,11 +209,19 @@ def _probe_gpus():
     return res
 
 
-def _gpu_idle(gpu, probe, idle_mem, idle_util):
+def _gpu_idle(gpu, probe, idle_mem, idle_util, baseline=None):
+    """Idle = memory.used <= idle_mem (absolute) and util <= idle_util. With `baseline`
+    ({gpu: mem_mb} sampled before anything was started) the memory limit is baseline+idle_mem,
+    so a display GPU that idles at several GB is usable. Unknown GPU / no baseline = not idle."""
     if gpu not in probe:        # unknown GPU: fail closed
         return False
     mem, util = probe[gpu]
-    return mem <= idle_mem and util <= idle_util
+    limit = idle_mem
+    if baseline is not None:
+        if gpu not in baseline:
+            return False
+        limit = baseline[gpu] + idle_mem
+    return mem <= limit and util <= idle_util
 
 
 def _pump(proc, prefix):
@@ -222,15 +233,25 @@ def _pump(proc, prefix):
             sys.stdout.flush()
 
 
-def _kill_group(proc, sig):
+def _kill_group(pgid, sig):
     try:
-        os.killpg(proc.pid, sig)
+        os.killpg(pgid, sig)
     except (ProcessLookupError, PermissionError):
         pass
 
 
+def _group_exists(pgid):
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:      # exists but is not ours (reused pgid): never ours to kill
+        return False
+    return True
+
+
 def run_parallel(names, stages, gpus, extra_by_stage, built_root,
-                 idle_mem=2000, idle_util=20, wait_s=600.0, results=None):
+                 idle_mem=2000, idle_util=20, wait_s=600.0, results=None, use_baseline=False):
     """One slot per GPU, one asset per slot at a time. Returns {asset: rc} (rc -1 = never
     started because no GPU became idle within wait_s). `results` (optional dict) is filled in
     place, so a caller still has the ledger when SIGTERM/Ctrl-C propagates out after cleanup."""
@@ -243,12 +264,15 @@ def run_parallel(names, stages, gpus, extra_by_stage, built_root,
     last_log = {}                        # key -> monotonic time of last rate-limited log line
     last_probe = None
     stall_since = None
+    baseline = {} if use_baseline else None   # gpu -> memory.used from the FIRST good probe
+    groups = set()                       # pgid of EVERY stage ever started (finished ones too)
     env_base = dict(os.environ)
     env_base.setdefault("CUDA_HOME", env_base.get("CONDA_PREFIX", ""))
     env_base.setdefault("TORCH_CUDA_ARCH_LIST", "8.6")
-    # nvidia-smi indexes by PCI bus order; CUDA's default is fastest-first. Pin it so the GPU
-    # we probe is the GPU CUDA_VISIBLE_DEVICES hands the child.
-    env_base.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    # nvidia-smi indexes by PCI bus order; CUDA's default is fastest-first. FORCE it (an inherited
+    # FASTEST_FIRST must not survive) so the GPU we probe is the GPU CUDA_VISIBLE_DEVICES hands
+    # the child.
+    env_base["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
 
     def log_limited(key, msg, file=None):
         now = time.monotonic()
@@ -279,6 +303,7 @@ def run_parallel(names, stages, gpus, extra_by_stage, built_root,
                     print(f"{prefix} cannot start: {e}", flush=True)
                 return False
             slot["proc"] = proc          # alone, first: the finally-block can now see the child
+            groups.add(proc.pid)         # session leader: pid == pgid, whole run
             slot["t"] = time.time()
         finally:
             sig["defer"] = False
@@ -350,31 +375,47 @@ def run_parallel(names, stages, gpus, extra_by_stage, built_root,
                     log_limited("probe", f"[run] gpu probe failed ({e}); treating all gpus as busy",
                                 sys.stderr)
                     probe = {}
+                if baseline is not None and not baseline and probe:
+                    # first good probe = before any child of ours exists (children start only
+                    # after a good probe): the quiet level of each GPU (e.g. a display's memory)
+                    baseline.update({g: probe[g][0] for g in gpus if g in probe})
+                started = 0
                 for g in free:
                     if not pending:
                         break
-                    if not _gpu_idle(g, probe, idle_mem, idle_util):
+                    if not _gpu_idle(g, probe, idle_mem, idle_util, baseline):
                         log_limited(("busy", g), f"[run] gpu {g} busy; skipped this pass")
                         continue
                     last_log.pop(("busy", g), None)   # state change: next busy spell logs again
                     name = pending.popleft()
                     slot = {"name": name, "si": 0}
                     slots[g] = slot
+                    started += 1
                     stall_since = None
                     if not start_stage(g, slot):
                         results[name] = 127
                         slots[g] = None
-            if pending and not any(slots.values()):
-                if stall_since is None:
-                    stall_since = time.monotonic()
-                elif time.monotonic() - stall_since > wait_s:
-                    for name in pending:
-                        results[name] = -1
-                        print(f"!!! [{name}] not started: no idle GPU within {wait_s:g}s",
-                              flush=True)
-                    pending.clear()
-            else:
+                if pending and not started and not any(slots.values()):
+                    # a probe just found EVERY gpu busy/unknown with nothing of ours running:
+                    # only now does the stall clock start (not while merely awaiting the next
+                    # rate-limited probe of idle GPUs).
+                    if stall_since is None:
+                        stall_since = time.monotonic()
+            if stall_since is not None and (not pending or any(slots.values())):
                 stall_since = None
+            if (stall_since is not None and pending and not any(slots.values())
+                    and time.monotonic() - stall_since > wait_s):
+                for name in pending:
+                    results[name] = -1
+                    print(f"!!! [{name}] not started: no idle GPU within {wait_s:g}s",
+                          flush=True)
+                pending.clear()
+                stall_since = None
+            # forget groups of finished stages once nothing is left in them (pgid reuse)
+            live_pg = {s["proc"].pid for s in slots.values() if s and s.get("proc")}
+            for pg in [x for x in groups if x not in live_pg]:
+                if not _group_exists(pg):
+                    groups.discard(pg)
             time.sleep(POLL_S)
     finally:
         # cleanup must not be abortable: a 2nd signal during the SIGTERM->SIGKILL grace would
@@ -382,15 +423,26 @@ def run_parallel(names, stages, gpus, extra_by_stage, built_root,
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         live = [s for s in slots.values() if s and s.get("proc")]
-        for s in live:
-            _kill_group(s["proc"], signal.SIGTERM)
+        # EVERY group ever started (finished stages' leftover grandchildren too), not only live
+        # leaders; SIGKILL is applied per GROUP after the grace, so a TERM-ignoring grandchild
+        # whose leader already died is still killed. Only on an abnormal exit: a normal run
+        # leaves leftover processes as it always did.
+        interrupted = sys.exc_info()[0] is not None
+        targets = set(groups) if interrupted else {s["proc"].pid for s in live}
+        for pg in targets:
+            _kill_group(pg, signal.SIGTERM)
         deadline = time.time() + 5
+        while time.time() < deadline:
+            for s in live:
+                s["proc"].poll()          # reap leaders (a zombie leader keeps the group "alive")
+            if not any(_group_exists(pg) for pg in targets):
+                break
+            time.sleep(0.05)
+        for pg in targets:
+            if _group_exists(pg):
+                _kill_group(pg, signal.SIGKILL)
         for s in live:
-            try:
-                s["proc"].wait(timeout=max(0.1, deadline - time.time()))
-            except subprocess.TimeoutExpired:
-                _kill_group(s["proc"], signal.SIGKILL)
-                s["proc"].wait()
+            s["proc"].wait()
             if s.get("thread") and s["thread"].is_alive():   # may be unset / never started
                 s["thread"].join(timeout=2)
         signal.signal(signal.SIGTERM, old_term)
@@ -425,6 +477,20 @@ def _ingest_refusal(name, stages):
 
 
 def main():
+    if REPO not in sys.path:     # script mode puts only precompute/ on sys.path
+        sys.path.insert(0, REPO)
+    from precompute.core.cli_types import finite_float_flag, positive_finite_float_flag
+
+    def _nonneg(flag):
+        base = finite_float_flag(flag)
+
+        def _conv(s):
+            v = base(s)
+            if v < 0:
+                raise argparse.ArgumentTypeError(f"{flag} must be >= 0, got {s!r}")
+            return v
+        return _conv
+    _positive = positive_finite_float_flag
     ap = argparse.ArgumentParser()
     ap.add_argument("--asset", help="asset name under assets/raw/")
     ap.add_argument("--all-assets", action="store_true")
@@ -436,12 +502,20 @@ def main():
     ap.add_argument("--parallel", action="store_true",
                     help="--all-assets: true one-process-per-GPU concurrent dispatch with a "
                          "per-GPU idle check (default: sequential rotation)")
-    ap.add_argument("--gpu-idle-mem-mb", type=float, default=2000,
-                    help="--parallel: a GPU with memory.used above this is skipped (default 2000)")
-    ap.add_argument("--gpu-idle-util", type=float, default=20,
+    ap.add_argument("--gpu-idle-mem-mb", type=_nonneg("--gpu-idle-mem-mb"), default=2000,
+                    help="--parallel: a GPU with memory.used above this MB is skipped (default 2000; "
+                         "a GPU driving a display idles higher, see --gpu-idle-baseline)")
+    ap.add_argument("--gpu-idle-util", type=_nonneg("--gpu-idle-util"), default=20,
                     help="--parallel: a GPU with utilization.gpu above this %% is skipped (default 20)")
-    ap.add_argument("--gpu-wait-s", type=float, default=600,
-                    help="--parallel: if no GPU is idle for this long, remaining assets fail (default 600)")
+    ap.add_argument("--gpu-idle-baseline", action="store_true",
+                    help="--parallel: judge memory against what each GPU used at start (first "
+                         "successful probe, before any stage of ours): idle = memory.used <= "
+                         "baseline + --gpu-idle-mem-mb. For a desktop GPU that runs a display "
+                         "(~4 GB idle). Start it while the GPUs are quiet; on a shared box leave it "
+                         "off (default: absolute threshold, fail closed)")
+    ap.add_argument("--gpu-wait-s", type=_positive("--gpu-wait-s"), default=600,
+                    help="--parallel: once a probe finds every GPU busy and nothing of ours runs, "
+                         "remaining assets fail after this many seconds (default 600; finite, > 0)")
     ap.add_argument("--neutral", action="store_true",
                     help="export: allow a lone `export` to overwrite a decompose-built "
                          "(relightable) asset with the M1 neutral placeholder (default: refuse)")
@@ -601,7 +675,8 @@ def main():
             res, interrupted = {}, None
             try:
                 run_parallel(names, stages, gpus, extra, built_root, args.gpu_idle_mem_mb,
-                             args.gpu_idle_util, args.gpu_wait_s, results=res)
+                             args.gpu_idle_util, args.gpu_wait_s, results=res,
+                             use_baseline=args.gpu_idle_baseline)
             except _Terminated:      # children already reaped by run_parallel's finally
                 interrupted = 143
             except KeyboardInterrupt:
