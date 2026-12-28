@@ -111,23 +111,77 @@ def test_matrix_hang_ends_as_recorded_timeout_fail(tmp_path):
     assert "rc=124 (timeout)" in txt and "MATRIX_RESULT FAIL n=6" in txt
 
 
-# Code-inspection pins for the render-path liveness gate (behaviour needs a real display; the
-# real-display repro is in the T67-rework-1 hand-back).
+# Code-inspection pins for the call sites (the DECISION itself is behaviour-tested by the headless
+# perf_liveness_gate.gd below; the real-display repros are in the T67 / T67b hand-backs).
 def test_harness_liveness_gate_pins():
-    m = re.search(r"func _verify_render_path\(\).*?\n\treturn bad\n", GD, re.S)
+    m = re.search(r"func _verify_render_path\(\).*?\n\n\n", GD, re.S)
     assert m, "_verify_render_path missing"
     body = m.group(0)
     assert "_comp_effect.shader.is_valid()" in body and "_comp_effect.pipeline.is_valid()" in body
-    assert "RelightPass._states" in body and "point_count > 0" in body
-    assert "GPU_MS_PER_MSPLAT_FLOOR" in body and "PERF_MAX_FRAME_MS" in body
-    # the gate runs before any CARPET_PERF number is printed and drives FAIL/exit via _problems
+    assert "RelightPass.dispatch_counts()" in body and "_dispatch_start" in body and "judge_liveness(" in body
+    assert "ORBIT_FRAMES" in body and "PERF_MAX_FRAME_MS" in body
+    # MIN-1: no reading of RelightPass/Bundle private state anywhere in the harness
+    assert "RelightPass._states" not in GD and ".pipeline.is_valid()" not in body.split("judge_liveness(")[0].split("var end")[1]
+    # the window-start sample exists, and the gate is actually CALLED, before any CARPET_PERF number
+    assert "_dispatch_start = RelightPass.dispatch_counts()" in GD
+    assert "\tif _authoritative:\n\t\tvar dead := _verify_render_path()" in GD
     proc = GD[GD.index("func _process"):GD.index("func _verify_render_path")]
     assert proc.index("_verify_render_path()") < proc.index('print("CARPET_PERF count')
     assert "_problems.append" in proc and "CARPET_PERF_INVALID" in proc
     assert "GaussianCompositorEffect.new()" in GD and "_comp_effect = " in GD
-    # floor sits well below the cheapest measured real cell (~1.3 ms/Mpt) and above the broken run (0.05)
     fl = float(re.search(r"GPU_MS_PER_MSPLAT_FLOOR := ([\d.]+)", GD).group(1))
     assert 0.1 <= fl <= 0.65
+    # NIT-6: an INVALID line must not carry a parsable frame time
+    inv = [ln for ln in GD.splitlines() if "CARPET_PERF_INVALID" in ln and "print(" in ln]
+    assert inv and all("frame-ms=" not in ln for ln in inv)
+    # NIT-7: the detached-effect caveat is written down
+    assert "cannot see an effect that is not attached" in GD
+
+
+def test_relight_pass_exposes_read_only_dispatch_counter():
+    rp = (ROOT / "godot" / "relight" / "relight_pass.gd").read_text()
+    assert "static func dispatch_counts() -> Dictionary:" in rp
+    run = rp[rp.index("static func run("):rp.index("static func _build(")]
+    # incremented AFTER the pipeline call, i.e. only where run() really dispatches
+    assert run.index("bundle.pipeline.call(") < run.index("_dispatch_counts[key] = ")
+
+
+from require_flags import resolve_godot, skip_godot_unless_required
+
+GODOT = resolve_godot()
+needs_godot = pytest.mark.skipif(
+    skip_godot_unless_required(GODOT), reason="godot binary absent (set REQUIRE_GODOT=1 to fail)")
+
+
+@needs_godot
+def test_liveness_decision_gate_headless():
+    p = subprocess.run([str(GODOT), "--path", str(ROOT / "godot"), "--headless", "--script",
+                        "res://relight/tools/perf_liveness_gate.gd"], capture_output=True, text=True, timeout=300)
+    out = p.stdout + p.stderr
+    assert p.returncode == 0, out
+    assert "PERF_LIVENESS_RESULT PASS" in out and "SCRIPT ERROR" not in out, out
+
+
+def test_matrix_script_error_with_rc0_and_pass_sentinel_fails(tmp_path):
+    rc, txt = _run_matrix(tmp_path, 'echo "SCRIPT ERROR: boom"; ' + PASS_STUB)
+    assert rc == 1 and "## rc=0" in txt and "SCRIPT ERROR: boom" in txt
+    assert "MATRIX_RESULT FAIL n=6" in txt and "RUN_FAIL hero config=raw" in txt
+
+
+def test_matrix_pass_sentinel_is_end_anchored(tmp_path):
+    rc, txt = _run_matrix(tmp_path, 'echo "CARPET_PERF_RESULT PASSING_NOT"')
+    assert rc == 1 and "MATRIX_RESULT FAIL n=6" in txt
+
+
+def test_matrix_requires_tmpdir_no_tmp_fallback(tmp_path):
+    stub = tmp_path / "godot"
+    stub.write_text("#!/usr/bin/env bash\n" + PASS_STUB + "\n")
+    stub.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k != "TMPDIR"}
+    env.update(OUT=str(tmp_path / "m.txt"), GODOT_BIN=str(stub), GPU_WRAP="env", ONLY="^hero$", RUNS="1")
+    p = subprocess.run(["bash", str(MATRIX)], env=env, capture_output=True, text=True, timeout=60)
+    assert p.returncode != 0 and "TMPDIR must be set" in p.stderr
+    assert "/tmp" not in MATRIX.read_text().replace("no /tmp fallback", "")
 
 
 def test_floor_logic_distinguishes_broken_run_from_real_cells():
@@ -144,3 +198,11 @@ def test_findings_doc_range_and_no_unsupported_split():
     assert "≈ 60% (≥ 2.1 ms) is count-bound" not in txt and "≈ 40% is raster" not in txt
     assert "single unexplained observation" in txt
     assert "2.152" not in txt and "1706" in txt
+
+
+def test_findings_doc_r84_minor_fixes():
+    txt = (ROOT / "docs" / "2026-12-06-perf-remeasure.md").read_text()
+    assert "whole matrix (66 runs)" in txt and "69 runs" not in txt
+    assert "interpolated" in txt and "measured ≈ 7 ms" not in txt
+    assert "x2 = T67 raw" in txt and "R75" in txt
+    assert "1.0–1.6 ms/Mpt" not in txt and "1.3–2.4× beyond" not in txt

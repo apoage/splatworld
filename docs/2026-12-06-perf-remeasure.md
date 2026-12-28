@@ -21,7 +21,7 @@ PERF_FPS_MIN=1 PERF_GPU_TIMING=1 PERF_CONFIG=all CARPET_PERF_REQUIRE_ASSET=1 \
   CARPET_JSON=res://gs_assets/perf_carpet_budget.instances.json DISPLAY=:0 \
   orch-res run gpu -- ~/godot/godot --path godot --script res://relight/tools/carpet_perf.gd
 python3 godot/relight/tools/make_perf_carpet.py --count 36 --out $TMPDIR/t67/carpet_36.json   # scaling carpets
-OUT=$TMPDIR/t67/matrix.txt T67_DIR=$TMPDIR/t67 godot/relight/tools/perf_matrix.sh              # whole matrix (69 runs)
+OUT=$TMPDIR/t67/matrix.txt T67_DIR=$TMPDIR/t67 godot/relight/tools/perf_matrix.sh              # whole matrix (66 runs)
 ```
 `flat` = the July config (default). `flash` = one spot light following the camera (flashlight_perf parameters). `trans` = transmission on.
 `envsh` = env-SH sidecar of pxl_144634 bound. `all` = envsh+trans+flash.
@@ -53,7 +53,7 @@ July: hero 180.6 fps (5.538 ms), budget 277.0 fps (3.611 ms). **Reproduced withi
 | 36 (4×) | 5,761,710 | 8.509 (118) | 8.524 (117) |
 
 Camera-distance probe (budget carpet, flat, same 1.45M splats, orbit radius ×1/×2/×4): wall median 3.641 / 3.393 / 2.131 ms; viewport GPU
-3.531 / 3.285 / ~1.9 ms (the ×2/×4 GPU values are from R75's re-runs). The ×4 cell's three raw runs were 2.131, 2.110 and one run that **completed but with a 1706.6 ms average frame
+3.531 / 3.285 / ~1.9 ms (GPU provenance: x2 = T67 raw 3.285; x4 ≈ 1.9–2.0 = T67 1.97–1.99, R75 re-runs 1.90–1.95). The ×4 cell's three raw runs were 2.131, 2.110 and one run that **completed but with a 1706.6 ms average frame
 (0.6 fps, GPU 32.3 ms average)** — an unexplained external stall, not a hang-and-kill. The reported 2.131 is the median of all three (incl. the
 stall run); the median of the two normal runs is 2.1205. R75 could not reproduce the stall in three re-runs (rc 0, ~16 s wall each; wall 3.7/2.6/2.5 ms
 on a loaded host vs GPU 1.9 ms). The harness now flags any single frame > 1000 ms (see "Harness integrity").
@@ -76,7 +76,7 @@ Separation of **measured** (cells in the tables above) from **extrapolated** (an
 2. **New runtime features are ~free (measured).** Env-SH, transmission, one point light, or all together add ≤ 0.07 ms (≤ 2%) over flat on the
    budget/hero cells; inside the run-to-run spread for most cells. The exception is the 18-instance scaling row: all vs flat = +0.223 ms (+4%,
    5.508–5.894 spread). The relight-pass delta (raw→flat ≈ 3%) is only a lower bound on its cost (see timing section).
-3. **Cost shape (measured, weakly explained).** Marginal cost 1× → 4× is ≈ 1.0–1.6 ms/Mpt, decreasing as the auto-fit camera backs off.
+3. **Cost shape (measured, weakly explained).** Marginal cost 1× → 4× is ≈ 1.0–1.3 ms/Mpt (1.30 for 1×→2×, 1.035 for 2×→4×; 1.63 is the 0.44×→1× pair), decreasing as the auto-fit camera backs off.
    The camera-distance probe (same 1.45M splats, radius ×1/×2/×4: GPU 3.53 / 3.29 / ~1.9 ms) is **a single unexplained observation, not a
    raster/count split**: ×2 saves only 7% while ×4 saves ~41–44%, which a smooth coverage (~1/d²) law does not produce (that would predict ~75% of the
    raster term gone at ×2). It points to a threshold effect (frustum/tile behaviour), possibly with part of the ×4 residual being fixed 1080p overhead.
@@ -92,9 +92,9 @@ Separation of **measured** (cells in the tables above) from **extrapolated** (an
    | close-view hero, proportional (5.592 ms / 2.41M) | 2.3 | ~7.2M (≈8.6M with a 1.3 ms fixed intercept) |
    The slope falls with carpet size only because the auto-fit camera backs away as the carpet grows, so the upper end (13–14M) describes an
    ever-more-distant camera, **not** the demo's camera; 13M is the far-camera upper end and ~7M the close-up lower end. All of these extrapolate
-   1.3–2.4× beyond the largest measured point. The old "~9× headroom" figure (13.6M / 1.45M) is withdrawn: **against the 1.45M budget the
+   1.2–2.4× beyond the largest measured point. The old "~9× headroom" figure (13.6M / 1.45M) is withdrawn: **against the 1.45M budget the
    headroom is ~5× (close view) to ~9× (far camera), and only 4× (5.76M) is measured.**
-5. **LOD/culling guidance (provisional, carry into T68):** (a) keep ≤ 1.5M visible as the green target; warn at ≥ 4M visible (measured ≈ 7 ms,
+5. **LOD/culling guidance (provisional, carry into T68):** (a) keep ≤ 1.5M visible as the green target; warn at ≥ 4M visible (interpolated, not a measured cell: ≈ 6.7 ms from the 18→36 fit,
    ≥ 100 fps at auto-fit distance); a hard cap of ≈ 8M is **inside** the 7–14M break range and has no margin at close-up views, so treat
    ~5–6M (the largest measured point) as the highest count with a measured 60 fps+ result; (b) count is the dominant measured lever (cull/decimate far
    instances first); the distance probe is too thin (see 3) to set a distance-LOD threshold, so measure LOD thresholds separately (a sweep of camera

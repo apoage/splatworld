@@ -58,12 +58,16 @@ const RelightEnvSH = preload("res://relight/relight_env_sh.gd")
 # explicit `CARPET_PERF_INVALID` line, CARPET_PERF_RESULT FAIL, nonzero exit) unless:
 #   1. the GaussianCompositorEffect's `shader` and `pipeline` RIDs are valid (they stay empty
 #      when the glsl failed to load; gaussian_compositor_effect.gd initialize_compute_shader),
-#   2. the relight pass ran: RelightPass._states holds a bundle with a valid compute shader
-#      and a non-zero point count (run() returns early, building nothing, when no material is
-#      registered or the shader is missing; every PERF_CONFIG, incl. raw, dispatches it),
+#   2. the relight pass DISPATCHED during the timed window: the public RelightPass.dispatch_counts()
+#      (T67b, incremented where run() actually dispatches) is sampled at window start and end and
+#      the delta must be >= ORBIT_FRAMES x (states dispatched). A pass built once and then starved
+#      (e.g. clear_materials() at the window start) fails here (R84 MIN-1: it printed 259.6 fps),
 #   3. viewport GPU ms per million splats >= GPU_MS_PER_MSPLAT_FLOOR. Measured real cells
-#      (T67 doc): 1.3 (far x4 camera, 1.45M) .. 2.4 ms/Mpt; the broken run was 0.05. The floor
+#      (T67 doc): 1.3 (far x4 camera, 1.45M) .. 3.5 ms/Mpt (scale4 ~3.45, 4-instance x4 2.58); the broken run was 0.05. The floor
 #      0.3 sits ~4x below the cheapest real cell and ~6x above the broken one,
+#      (NIT-7: check 1 cannot see an effect that is not attached to the Environment, because
+#      GaussianCompositorEffect._init builds the shader whether or not it is attached; checks 2 and
+#      3 are what catch a detached effect. Never rely on check 1 alone.)
 #   4. no single frame in the timed window exceeded PERF_MAX_FRAME_MS (default 1000): a
 #      multi-second stall (T67's unexplained x4 outlier, 1706 ms/frame average) is not a
 #      measurement of the renderer.
@@ -123,6 +127,7 @@ const GPU_MS_PER_MSPLAT_FLOOR := 0.3      # see the liveness-gate header; derive
 const DEFAULT_MAX_FRAME_MS := 1000.0
 var _comp_effect: GaussianCompositorEffect
 var _max_frame_ms := 0.0
+var _dispatch_start := {}             # RelightPass.dispatch_counts() sampled at timed-window start
 var _last_us := 0
 var _gpu_vp := false                  # viewport GPU render time sampled (always on a real display)
 var _gpu_timing := false
@@ -259,6 +264,7 @@ func _process(_delta: float) -> bool:
 			_frames = 0
 			_t0 = Time.get_ticks_usec()
 			_last_us = _t0
+			_dispatch_start = RelightPass.dispatch_counts()
 			_stage = 1
 		return false
 
@@ -283,7 +289,7 @@ func _process(_delta: float) -> bool:
 		if not dead.is_empty():
 			for d in dead:
 				_problems.append("render path not live: %s" % d)
-			print("CARPET_PERF_INVALID %s (measured frame-ms=%.3f NOT a render time; no CARPET_PERF line emitted)" % ["; ".join(dead), ms])
+			print("CARPET_PERF_INVALID %s (timing NOT a render time; no CARPET_PERF line emitted)" % "; ".join(dead))
 			_stage = 2
 			RelightPass.clear_materials()
 			RelightPass.clear_env_sh()
@@ -307,26 +313,40 @@ func _process(_delta: float) -> bool:
 
 # Real-display liveness checks (see header). Returns the list of failed checks ([] = live).
 func _verify_render_path() -> Array[String]:
+	var effect_ok: bool = _comp_effect != null and _comp_effect.shader.is_valid() and _comp_effect.pipeline.is_valid()
+	var end := RelightPass.dispatch_counts()
+	var n_states := 0
+	var delta := 0
+	for k in end:
+		var d := int(end[k]) - int(_dispatch_start.get(k, 0))
+		if d > 0:
+			n_states += 1
+		delta += d
+	return judge_liveness(effect_ok, delta, n_states, ORBIT_FRAMES, _gpu_ms_n, _gpu_ms_sum, _total_count,
+		_max_frame_ms, _env_float("PERF_MAX_FRAME_MS", DEFAULT_MAX_FRAME_MS))
+
+
+# PURE decision (no engine state; driven by relight/tools/perf_liveness_gate.gd). Every check
+# appends its own message; [] = live.
+static func judge_liveness(effect_ok: bool, dispatch_delta: int, n_states: int, orbit_frames: int, gpu_n: int,
+		gpu_sum: float, total_count: int, max_frame_ms: float, max_ok: float) -> Array[String]:
 	var bad: Array[String] = []
-	if _comp_effect == null or not _comp_effect.shader.is_valid() or not _comp_effect.pipeline.is_valid():
+	if not effect_ok:
 		bad.append("GDGS compositor effect shader/pipeline RID invalid (composite glsl failed to load? check for `No loader found` ERROR)")
-	var bundles := 0
-	for k in RelightPass._states:
-		var b = RelightPass._states[k]
-		if b != null and b.shader.is_valid() and b.point_count > 0 and b.pipeline.is_valid():
-			bundles += 1
-	if bundles == 0:
-		bad.append("relight pass never dispatched (RelightPass._states has no bundle with a valid shader and point_count > 0)")
-	var gpu_ms := _gpu_ms_sum / maxf(float(_gpu_ms_n), 1.0)
-	var mpts := float(_total_count) / 1.0e6
-	if _gpu_ms_n == 0:
+	if n_states <= 0:
+		bad.append("relight pass never dispatched in the timed window (RelightPass.dispatch_counts() did not advance)")
+	elif dispatch_delta < orbit_frames * n_states:
+		bad.append("relight pass dispatched %d times in the timed window, need >= %d (%d frames x %d states)" % [
+			dispatch_delta, orbit_frames * n_states, orbit_frames, n_states])
+	var gpu_ms := gpu_sum / maxf(float(gpu_n), 1.0)
+	var mpts := float(total_count) / 1.0e6
+	if gpu_n == 0:
 		bad.append("no viewport GPU time samples")
 	elif gpu_ms < GPU_MS_PER_MSPLAT_FLOOR * mpts:
 		bad.append("viewport GPU %.3f ms for %.2fM splats = %.3f ms/Msplat < floor %.2f (nothing was rasterized)" % [
 			gpu_ms, mpts, gpu_ms / maxf(mpts, 1e-9), GPU_MS_PER_MSPLAT_FLOOR])
-	var max_ok := _env_float("PERF_MAX_FRAME_MS", DEFAULT_MAX_FRAME_MS)
-	if _max_frame_ms > max_ok:
-		bad.append("max single-frame time %.1f ms > PERF_MAX_FRAME_MS %.0f (stall in the timed window)" % [_max_frame_ms, max_ok])
+	if max_frame_ms > max_ok:
+		bad.append("max single-frame time %.1f ms > PERF_MAX_FRAME_MS %.0f (stall in the timed window)" % [max_frame_ms, max_ok])
 	return bad
 
 

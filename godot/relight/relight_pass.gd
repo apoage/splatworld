@@ -397,6 +397,7 @@ static func run(state, point_count: int) -> void:
 	var compute_list: int = ctx.compute_list_begin()
 	bundle.pipeline.call(ctx, compute_list, push)
 	ctx.compute_list_end()
+	_dispatch_counts[key] = int(_dispatch_counts.get(key, 0)) + 1
 
 
 static func _build(state, point_count: int) -> Bundle:
@@ -434,3 +435,12 @@ static func _push_constant(point_count: int) -> PackedByteArray:
 		_light_color.x, _light_color.y, _light_color.z, _ambient,
 		_mode, point_count, _trans_on, _env_active,
 	])
+
+
+# T67b: read-only dispatch telemetry for the perf harness (no behaviour change). state id -> number
+# of times run() actually dispatched the compute pass for it. Never reset; consumers sample deltas.
+static var _dispatch_counts := {}
+
+
+static func dispatch_counts() -> Dictionary:
+	return _dispatch_counts.duplicate()
