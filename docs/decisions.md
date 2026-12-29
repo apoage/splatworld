@@ -709,3 +709,34 @@ Slices T18b–T58 (shas in `CHANGELOG.md` [0.34.0]; `git log v0.33.0..HEAD`). Re
 - **Symlink hole (A2-04).** `.gitignore` dir-only patterns do not match a symlink of that name; added no-slash twins
   for datasets, .smoke, .perf, scaffold, .claude, .venv, venv, godot/.godot, godot/shots, assets/synthetic.
   `test_repo_hygiene.py` pins no tracked symlink + dir/symlink ignore in a scratch repo.
+
+## 2026-12-29 — release 0.35.0 (orchestrated hardening run, round 3): what is decided, what is parked
+Slices T64, T63, T48, T70, T62, T44, T71, T67, T44b, T67b, T73, T72, T74, T75 (shas in `CHANGELOG.md` [0.35.0];
+`git log ad7793d..1e85658`). The T58–T61 commits merged after the 0.34.0 cut are already in the [0.34.0] section.
+
+- **GDGS untouched, schema unchanged.** `git diff ad7793d 1e85658 -- godot/addons` is empty; still
+  `splat_relight_schema 2`. The owner decision of 2026-12-06 (plugin diffs allowed where measurements justify them,
+  each logged here) was not exercised in this release.
+- **Perf budget is recorded, not a cap** (T67/T67b, `docs/2026-12-06-perf-remeasure.md`). Measured on the real
+  display (1080p, vsync off, RTX 3090): 1,452,203 splats at 275 fps (flat config; July: 277.0), hero 2,405,519 at
+  179 fps (July: 180.6), scaling carpets up to 5,761,710 splats at 118 fps. Where 60 fps breaks is EXTRAPOLATED, not
+  measured: roughly 7–14M visible splats depending on view distance (close view ~7M, far camera ~13–14M). Budget
+  decisions use viewport GPU ms, not wall ms. The harness refuses a dead render path (`CARPET_PERF_INVALID`).
+- **SH bands 1–3 never reach a pixel for relight assets** (T71, `docs/2026-12-06-sh-trim-investigation.md`). The
+  trim is NOT implemented. It stays pending an OWNER decision: must vanilla-PLY viewing (no relight material) keep
+  SH bands (doc option G vs S). Until answered no layout edit is made; the doc carries the full edit list and
+  states the frame-time gain as a hypothesis.
+- **LOD-by-swap is parked.** The T68 design + `lod_prune` spike and T69 live on unmerged branches
+  (`orch/T68-rework-1`, `orch/T69-rework-1`) and are NOT part of 0.35.0. Review R82 found that every swap that
+  changes the point count also forces a full GDGS GPU-state rebuild (`rebuild_gpu_state` on the next frame), a cost
+  the design's swap model had omitted; until that cost is measured and the plugin-diff question (capacity
+  reservation) is decided, no LOD swap is built. T67's distance probe is explicitly too thin to set LOD thresholds.
+- **Strictness conventions that now hold.** `REQUIRE_*` strictness is snapshotted at `pytest_configure` and any
+  skip fails the session while a flag is set (T48, T73, T74); `smoke.sh` / `run_gates.sh` judge Godot output by
+  exit, `SCRIPT ERROR`, anchored marker and timeout (T62); readers and the decompose writer refuse non-`uchar`
+  labels, partial emission and degenerate quaternions (T70, T72, T75); a single deferred SIGTERM is honoured exactly
+  once (T72, T75).
+- **`run.py --all-assets --parallel`** (T44, T44b) is opt-in; the default sequential rotation is unchanged except
+  that stage children always get `CUDA_DEVICE_ORDER=PCI_BUS_ID`. The GPU idle probe fails closed (a display GPU
+  needs `--gpu-idle-baseline` or a raised `--gpu-idle-mem-mb`). The pgid-reuse race on kill is narrowed, not eliminated (R87 MINOR-1).
+- No tag is cut by the worker; the lead tags `v0.35.0` after merge.
