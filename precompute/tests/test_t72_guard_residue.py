@@ -173,25 +173,82 @@ def test_geometry_gate_docstring_names_real_consumers():
         assert "geometry_gate import" in src, claim
 
 
+# ---- R89 MINOR-3: write_decompose_ply guards its quaternions like the other writers -----
+def _decompose_args(quats, label=None):
+    rng = np.random.default_rng(5)
+    return (rng.normal(size=(N, 3)), rng.normal(size=(N, 3)), np.zeros(N),
+            np.log(np.full((N, 3), 0.1)), quats, np.full((N, 3), 0.5),
+            np.tile([0.0, 1, 0], (N, 1)), np.full(N, 0.5)), dict(label=label)
+
+
+@pytest.mark.parametrize("kind", sorted(_BADQ) + ["tiny_1e-23", "zero", "nan", "inf"])
+@pytest.mark.parametrize("with_label", [False, True])
+def test_write_decompose_ply_refuses_degenerate_quat(tmp_path, kind, with_label):
+    if kind == "tiny_1e-23":
+        q = np.tile(np.array([1.0, 0, 0, 0], np.float32), (N, 1))
+        q[3] = [1e-23, 0, 0, 0]                  # R89's repro: used to write [inf, nan, nan, nan]
+    elif kind in _BADQ:
+        q = _bad_quats(kind)
+    else:
+        q = np.tile(np.array([1.0, 0, 0, 0], np.float32), (N, 1))
+        q[3] = {"zero": [0, 0, 0, 0], "nan": [np.nan, 0, 0, 0], "inf": [np.inf, 0, 0, 0]}[kind]
+    args, kw = _decompose_args(q, np.zeros(N, np.uint8) if with_label else None)
+    p = tmp_path / "decompose.ply"
+    p.write_bytes(b"prior")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")           # the unguarded divide warned (RuntimeWarning)
+        with pytest.raises(ValueError, match=r"write_decompose_ply refused: rot: 1 .*\[3\]"):
+            ply_io.write_decompose_ply(str(p), *args, **kw)
+    assert p.read_bytes() == b"prior"
+    assert [q.name for q in tmp_path.iterdir()] == ["decompose.ply"], "no tmp left behind"
+
+
+def test_write_decompose_ply_valid_quats_still_written_normalised(tmp_path):
+    rng = np.random.default_rng(6)
+    q = (rng.standard_normal((N, 4)) * 3.7).astype(np.float32)
+    args, kw = _decompose_args(q)
+    p = tmp_path / "decompose.ply"
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        ply_io.write_decompose_ply(str(p), *args, **kw)
+    got = ply_io.read_decompose_ply(str(p))["rot"]
+    assert np.isfinite(got).all() and np.allclose(np.linalg.norm(got, axis=1), 1.0, atol=1e-6)
+
+
+def test_geometry_gate_degenerate_message_says_inf_nan_zero():
+    """R89 NIT: [1e-23,0,0,0] normalises to [inf, nan, nan, nan], so the message says inf/NaN/0."""
+    q = np.tile(np.array([1.0, 0, 0, 0], np.float32), (N, 1))
+    q[3] = [1e-23, 0, 0, 0]
+    probs = geometry_gate.quat_problems(q)
+    assert len(probs) == 1 and "normalisation gives inf/NaN/0" in probs[0], probs
+
+
 # ---- (2) R78: decompose label dtype ---------------------------------------------------
-def _decompose_with_float_label(path, label_values):
+def _decompose_with_float_label(path, label_values, label_dtype="<f4"):
+    """Decompose PLY whose `label` column has the PLY type for numpy dtype `label_dtype`."""
     names = (["x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", "opacity", "scale_0", "scale_1",
-              "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"] + list(ply_io._DECOMPOSE_EXTRA) + ["label"])
-    a = np.zeros(N, np.dtype([(n, "<f4") for n in names]))
+              "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"] + list(ply_io._DECOMPOSE_EXTRA))
+    dt = np.dtype([(n, "<f4") for n in names] + [("label", label_dtype)])
+    a = np.zeros(N, dt)
     a["rot_0"] = 1.0
     a["scale_0"] = a["scale_1"] = a["scale_2"] = np.log(0.1)
     a["nx"] = 1.0
     a["rough"] = 0.5
     a["label"] = label_values
+    ply_type = {"<f4": "float", "<f8": "double", "<i2": "short", "<u2": "ushort",
+                "<i4": "int", "<u4": "uint"}[np.dtype(label_dtype).str]
     hdr = ["ply", "format binary_little_endian 1.0", f"element vertex {N}"]
-    hdr += [f"property float {n}" for n in names] + ["end_header\n"]
+    hdr += [f"property float {n}" for n in names] + [f"property {ply_type} label", "end_header\n"]
     path.write_bytes("\n".join(hdr).encode() + a.tobytes())
 
 
-def test_read_decompose_ply_refuses_float_label(tmp_path):
+@pytest.mark.parametrize("dtype_str", ["<f4", "<f8", "<i2", "<u2", "<i4", "<u4"])
+def test_read_decompose_ply_refuses_float_label(tmp_path, dtype_str):
+    """R89 MINOR-1: EVERY non-uchar label dtype is refused (a `== <f4`-only mutation of the
+    check must go RED), not just float32."""
     p = tmp_path / "decompose.ply"
-    _decompose_with_float_label(p, np.float32(300.7))          # .astype(uint8) -> 44, i.e. a "valid" label
-    with pytest.raises(ValueError, match=r"property 'label' has PLY dtype '<f4', expected uchar \(uint8\)"):
+    _decompose_with_float_label(p, 300, dtype_str)             # .astype(uint8) -> 44: a "valid" label
+    with pytest.raises(ValueError, match=rf"property 'label' has PLY dtype '{dtype_str}', expected uchar \(uint8\)"):
         ply_io.read_decompose_ply(str(p))
 
 
@@ -307,3 +364,83 @@ def test_finalizer_has_no_dead_terminated_handling():
     code = "\n".join(ln for ln in src.splitlines() if not ln.strip().startswith("#"))
     assert "Terminated" not in code and "terminated" not in code, code
     assert "_attempt" not in code, code
+
+
+# ---- R89 MINOR-2: the deferred re-send and release() race for ONE single-use token ---------
+def test_release_racing_the_resend_thread_honours_one_sigterm_exactly_once(tmp_path):
+    """Deterministic repro of R89's `4d`: the resend thread is parked right before os.kill()
+    (i.e. AFTER its pending check) while release() runs. Whoever takes the single-use token
+    honours the SIGTERM; the other must not: Terminated from release() XOR the process being
+    killed by SIGTERM (rc -15). Both = a double honour (the old TOCTOU: rc -15 after a caught
+    Terminated). A hang = RED (the child is watchdogged at 60 s)."""
+    code = _PRELUDE + """
+import threading
+real_kill = os.kill
+at_kill, go = threading.Event(), threading.Event()
+def kill_hook(pid, sig):
+    if threading.current_thread() is not threading.main_thread():   # the resend thread
+        at_kill.set()
+        go.wait(30)
+    real_kill(pid, sig)
+os.kill = kill_hook
+make_cyclic_publish(True)
+try:
+    with ply_io.atomic_open(d + "/live", "wb") as f:
+        f.write(b"live")
+        gc.collect()                                  # SIGTERM deferred -> resend thread starts
+        assert at_kill.wait(30), "resend thread never reached os.kill"
+except ply_io.Terminated:
+    honoured.append("release")
+print("HONOURED", honoured, flush=True)
+go.set()                                              # let the resend thread proceed
+time.sleep(2)
+print("SURVIVED", flush=True)
+"""
+    r = _run_child(code, tmp_path)
+    assert "HONOURED [" in r.stdout, (r.returncode, r.stdout, r.stderr)
+    n_release = r.stdout.split("HONOURED", 1)[1].splitlines()[0].count("release")
+    killed = r.returncode == -15
+    assert n_release + int(killed) == 1, \
+        f"SIGTERM honoured {n_release + int(killed)}x (release={n_release}, killed={killed}): " \
+        f"rc={r.returncode} out={r.stdout!r} err={r.stderr!r}"
+    assert (tmp_path / "live").read_bytes() == b"live"
+    assert not list(tmp_path.glob(".*.tmp")), "no tmp left behind"
+
+
+def test_two_sigterms_within_the_resend_delay_are_honoured_once(tmp_path):
+    """Two SIGTERMs deferred in the same finalizer (both within the 5 ms resend delay) coalesce:
+    ONE resend, ONE Terminated. (A single bool pending + two resend threads honoured both.)"""
+    code = _PRELUDE + """
+import itertools, threading
+deferred = []
+_orig_redeliver = ply_io._sigterm_guard._redeliver
+def _counting():
+    deferred.append(1)
+    _orig_redeliver()
+ply_io._sigterm_guard._redeliver = staticmethod(_counting)
+real_kill, counter = os.kill, itertools.count()
+def kill_hook(pid, sig):
+    if threading.current_thread() is not threading.main_thread():   # a resend thread
+        time.sleep(0.2 + 0.6 * next(counter))         # stagger: no signal coalescing hides a 2nd resend
+    real_kill(pid, sig)
+os.kill = kill_hook
+twice = []
+def hooked2(p):
+    if not twice:
+        twice.append(1)
+        real_kill(os.getpid(), signal.SIGTERM)        # both land inside the finalizer
+        real_kill(os.getpid(), signal.SIGTERM)
+    real(p)
+ply_io._remove_quiet = hooked2
+make_cyclic_publish(False)
+gc.collect()
+for _ in range(2):                                    # a 2nd resend would land in the 2nd window
+    try:
+        time.sleep(1.5)
+    except ply_io.Terminated:
+        honoured.append("resend")
+print("DEFERRED", len(deferred), "HONOURED", honoured, flush=True)
+"""
+    r = _run_child(code, tmp_path)
+    assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
+    assert "DEFERRED 2 HONOURED ['resend']" in r.stdout, (r.stdout, r.stderr)

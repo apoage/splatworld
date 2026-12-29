@@ -4,7 +4,7 @@ One implementation for every producer that ships splat geometry (export, vanilla
 the vanilla PLY writer): each imports `finite_geometry_problems` / `quat_problems` from here.
 isfinite, NOT isnan: Inf in xyz/scale/rot shipped before (T6). Quaternions are judged in the
 SAME precision the writers normalise in (float32; T72): a finite f32 quat whose norm underflows
-to 0 or overflows to inf used to pass an f64-norm guard and then normalise to NaN/0.
+to 0 or overflows to inf used to pass an f64-norm guard and then normalise to inf/NaN/0.
 Each message names the field, the offending row count and the first offending indices."""
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ def quat_problems(rot) -> list:
         degen = ~np.isfinite(norm) | (norm <= 0.0)
         if bool(degen.any()):
             return [f"rot: {int(degen.sum())} quaternion(s) whose float32 norm underflows to 0 or "
-                    f"overflows to inf, so normalisation gives NaN/0 ({_fmt_idx(degen)})"]
+                    f"overflows to inf, so normalisation gives inf/NaN/0 ({_fmt_idx(degen)})"]
     return []
 
 

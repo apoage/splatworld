@@ -282,9 +282,22 @@ class _sigterm_guard:
                                 # behaves identically (mutation-proved: no test distinguishes).
     _main_depth = 0
     _prev = None
-    _pending = False            # a SIGTERM was DEFERRED while AtomicPublish.__del__ ran (handler) and is
-                                # not yet honoured; honoured exactly once: whoever consumes it (handler,
-                                # acquire, release) clears it, and the delayed re-send checks it
+    _pending = []               # the single-use SIGTERM token: a SIGTERM was DEFERRED while
+                                # AtomicPublish.__del__ ran (handler) and is not yet honoured. At most one
+                                # token exists (a 2nd deferred SIGTERM coalesces into it). It is CONSUMED
+                                # with list.pop() -- atomic under the GIL, no check-then-act window -- by
+                                # exactly one of: the delayed re-send (then it kills), acquire/release
+                                # (then they raise Terminated), or the handler (clears it). A SIGTERM is
+                                # therefore honoured exactly once even if release() races the re-send.
+
+    @classmethod
+    def _take_pending(cls) -> bool:
+        """Atomically consume the single-use token; True iff THIS caller took it."""
+        try:
+            cls._pending.pop()
+        except IndexError:
+            return False
+        return True
     _orphans = []               # one entry per dropped un-committed publish holding a main hold;
                                 # list.append is atomic, so any thread's __del__ may add (lock-free)
 
@@ -315,8 +328,8 @@ class _sigterm_guard:
     @staticmethod
     def _send_sigterm_later() -> None:
         time.sleep(0.005)               # let the finalizer return first
-        if not _sigterm_guard._pending:
-            return                      # already honoured (release/acquire/handler consumed it)
+        if not _sigterm_guard._take_pending():
+            return                      # already honoured (release/acquire/handler took the token)
         try:
             os.kill(os.getpid(), signal.SIGTERM)
         except BaseException:
@@ -325,15 +338,19 @@ class _sigterm_guard:
     @classmethod
     def _redeliver(cls) -> None:
         """Called by the guard handler when SIGTERM landed while AtomicPublish.__del__ was on the
-        stack (raising there would be swallowed by the interpreter): record the `_pending` flag
+        stack (raising there would be swallowed by the interpreter): record the single-use `_pending` token
         and have a raw `_thread` (no threading-module locks, so safe from a handler/finalizer)
-        re-send SIGTERM a few ms later, once the finalizer has returned. The re-send is skipped
-        if `_pending` was consumed meanwhile (release/acquire/handler), so one SIGTERM is
-        honoured once. No guard lock, no disposition change: the guard handler (or, if already
+        re-send SIGTERM a few ms later, once the finalizer has returned. The re-send consumes the
+        single-use token BEFORE it kills and is skipped if release/acquire/handler took it
+        meanwhile, so one SIGTERM is honoured once (no check-then-kill window). A second deferred
+        SIGTERM while a token is outstanding coalesces into it (no second token, no second
+        thread). No guard lock, no disposition change: the guard handler (or, if already
         restored, the default action) takes the re-sent signal. Runs only under the __del__
         frame, where a nested SIGTERM defers again, so it cannot raise Terminated."""
         try:
-            cls._pending = True
+            if cls._pending:
+                return                  # a re-send is already outstanding: coalesce
+            cls._pending.append(1)
             _thread.start_new_thread(cls._send_sigterm_later, ())
         except BaseException:
             pass
@@ -343,8 +360,7 @@ class _sigterm_guard:
         """Returns a token (True = a main-thread hold) to pass back to release()."""
         if threading.current_thread() is not threading.main_thread():
             return False
-        if cls._pending:
-            cls._pending = False
+        if cls._take_pending():
             raise Terminated(128 + signal.SIGTERM)
         with cls._lock:
             cls._drain_orphans()
@@ -366,10 +382,9 @@ class _sigterm_guard:
             cls._drain_orphans()
             cls._main_depth = max(0, cls._main_depth - 1)
             cls._restore_if_idle()
-        if cls._pending and threading.current_thread() is threading.main_thread():
+        if threading.current_thread() is threading.main_thread() and cls._take_pending():
             # a Terminated was swallowed in a finalizer while this hold was live (R51-01b):
             # state is already consistent above, so honour it now
-            cls._pending = False
             raise Terminated(128 + signal.SIGTERM)
 
     @staticmethod
@@ -385,7 +400,7 @@ class _sigterm_guard:
             f = f.f_back
         # this signal IS the honour: clear a deferred flag so the backstop (and the pending
         # re-send, which checks it) cannot honour the same SIGTERM a second time (T45e/F2)
-        _sigterm_guard._pending = False
+        _sigterm_guard._take_pending()
         raise Terminated(128 + signum)
 
 
@@ -755,6 +770,9 @@ def write_decompose_ply(path, xyz, sh0, opacity, scales, quats, albedo, normal, 
     opacity = np.asarray(opacity, np.float32).reshape(n)
     scales = np.asarray(scales, np.float32).reshape(n, 3)
     quats = np.asarray(quats, np.float32).reshape(n, 4)
+    qprob = quat_problems(quats)           # same gate as write_standard_3dgs_ply (R89 MINOR-3)
+    if qprob:
+        raise ValueError("write_decompose_ply refused: " + "; ".join(qprob))
     quats = quats / np.linalg.norm(quats, axis=1, keepdims=True)
     albedo = np.asarray(albedo, np.float32).reshape(n, 3)
     normal = np.asarray(normal, np.float32).reshape(n, 3)
