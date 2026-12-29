@@ -14,7 +14,8 @@ GODOT_BIN=${GODOT_BIN:-$HOME/godot/godot}; export DISPLAY=${DISPLAY:-:0}
 RUN_TIMEOUT=${RUN_TIMEOUT:-300}; RUNS=${RUNS:-3}; ONLY=${ONLY:-.}; GPU_WRAP=${GPU_WRAP:-orch-res run gpu --}
 FAILS=0
 # NIT-6: no /tmp fallback - the per-run scratch lives under $TMPDIR, which must be set to a directory.
-TMPD=${TMPDIR:?perf_matrix: TMPDIR must be set (no /tmp fallback)}
+if [ -z "${TMPDIR:-}" ]; then echo "perf_matrix: TMPDIR must be set (no /tmp fallback)" >&2; exit 2; fi
+TMPD=$TMPDIR
 [ -d "$TMPD" ] || { echo "perf_matrix: TMPDIR=$TMPD is not a directory" >&2; exit 2; }
 run() { # label json config radius_mul
   local label=$1 json=$2 cfg=$3 rm=${4:-1}

@@ -90,7 +90,7 @@ def pytest_collectreport(report):
 
 
 def pytest_sessionfinish(session, exitstatus):
-    if _session_strict() and exitstatus == 0 and session.config._strict_skips:
+    if getattr(session.config, "_strict_snapshot", False) and exitstatus == 0 and session.config._strict_skips:
         session.exitstatus = 1
 
 

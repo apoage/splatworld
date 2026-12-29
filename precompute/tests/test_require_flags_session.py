@@ -75,10 +75,25 @@ def test_a_flag_unset_skip_is_allowed(tmp_path):
 @pytest.mark.parametrize("flag", FLAGS)
 def test_b_each_flag_alone_importorskip_fails_and_names_nodeid(tmp_path, flag):
     """T73: each REQUIRE_* flag by ITSELF (the other two unset) turns an importorskip into a failure."""
-    assert [k for k in FLAGS if k != flag]  # the other two are removed from the child env by _pytest
     r = _run(tmp_path, IMPORTORSKIP, **{flag: "1"})
     assert r.returncode != 0, _out(r)
     assert "test_tmp_case.py::test_a" in _out(r) and "nonexistent_module_xyz" in _out(r)
+
+
+@pytest.mark.parametrize("flag", FLAGS)
+def test_b0_pytest_helper_gives_the_child_exactly_one_flag(tmp_path, monkeypatch, flag):
+    """T74: the "flag alone" tests rest on _pytest() stripping the OTHER two flags from the child env even
+    when the parent has them set (replaces an always-true assert)."""
+    for k in FLAGS:
+        monkeypatch.setenv(k, "1")
+    others = [k for k in FLAGS if k != flag]
+    body = ("import os\n"
+            "def test_env():\n"
+            f"    assert os.environ.get({flag!r}) == '1'\n"
+            f"    assert not any(k in os.environ for k in {others!r})\n")
+    r = _run(tmp_path, body, **{flag: "1"})
+    assert r.returncode == 0, _out(r)
+    assert "1 passed" in r.stdout, _out(r)
 
 
 @pytest.mark.parametrize("flag", FLAGS)
@@ -210,7 +225,8 @@ def test_e_hook_in_a_copy_of_the_tests_dir_governs_a_probe(tmp_path):
     r = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir", str(work),
          str(work / "_t48_probe_tmp_test.py")],
-        cwd=tmp_path, env=env, capture_output=True, text=True)
+        cwd=tmp_path, env=env, capture_output=True, text=True,
+        stdin=subprocess.DEVNULL, timeout=RUN_TIMEOUT_S)
     assert r.returncode != 0, _out(r)
     assert "_t48_probe_tmp_test.py::test_b" in r.stdout
 
@@ -331,8 +347,9 @@ def test_r_env_mutation_by_an_earlier_test_does_not_disable_the_gate(tmp_path, f
 
 
 @pytest.mark.parametrize("how", ["pop", "zero", "empty"])
-def test_r2_env_mutation_then_skip_in_the_same_test_still_fails(tmp_path, how):
-    r = _pytest(tmp_path, flags={"REQUIRE_CUDA": "1"},
+@pytest.mark.parametrize("flag", FLAGS)
+def test_r2_env_mutation_then_skip_in_the_same_test_still_fails(tmp_path, flag, how):
+    r = _pytest(tmp_path, flags={flag: "1"},
                 files=_env_mutating_suite(how, skip_in_same_test=True))
     assert r.returncode == 1, _out(r)
     assert "SKIPPED-UNDER-REQUIRE test_tmp_case.py::test_a_mutate_then_skip" in r.stdout, _out(r)
@@ -346,3 +363,52 @@ def test_r3_flag_set_only_mid_session_does_not_arm_the_gate(tmp_path):
     r = _pytest(tmp_path, files={"test_tmp_case.py": body})
     assert r.returncode == 0, _out(r)
     assert "SKIPPED-UNDER-REQUIRE" not in r.stdout, _out(r)
+
+
+def _collection_mutating_suite(how):
+    """test_a_* clobbers the flags while pytest COLLECTS it (module level); test_b_* is collected afterwards
+    (alphabetical order) and skips at collection time via a module-level importorskip."""
+    head = "import os\nKEYS = ('REQUIRE_BLENDER', 'REQUIRE_GODOT', 'REQUIRE_CUDA')\n"
+    return {
+        "test_a_clobber_at_collect.py": head + "for k in KEYS:\n    " + {
+            "pop": "os.environ.pop(k, None)", "zero": "os.environ[k] = '0'", "empty": "os.environ[k] = ''"}[how]
+        + "\ndef test_a_ok():\n    pass\n",
+        "test_b_skip_at_collect.py": MODULE_SKIP,
+    }
+
+
+@pytest.mark.parametrize("how", ["pop", "zero", "empty"])
+@pytest.mark.parametrize("flag", FLAGS)
+def test_t_env_mutation_during_collection_does_not_disable_the_collection_skip_gate(tmp_path, flag, how):
+    """R90 MINOR-2: the snapshot must also govern pytest_collectreport. An earlier module that pops/zeroes
+    REQUIRE_* while being collected must not let a LATER module's collection-time skip pass silently."""
+    r = _pytest(tmp_path, flags={flag: "1"}, files=_collection_mutating_suite(how))
+    assert r.returncode == 1, _out(r)
+    assert "SKIPPED-UNDER-REQUIRE test_b_skip_at_collect.py" in r.stdout, _out(r)
+    assert "nonexistent_module_xyz" in r.stdout, _out(r)
+
+
+def test_s_sessionfinish_reads_the_config_snapshot_not_the_module_global(tmp_path):
+    """R90 NIT: pytest_sessionfinish must read session.config._strict_snapshot directly (like the terminal
+    summary), not the module-level _CONFIG indirection: with the global cleared after the skip was
+    recorded, the exit status must still be promoted to 1."""
+    body = ("import pytest\n"
+            "def test_a_skip():\n    pytest.skip('recorded-first')\n"
+            "def test_b_clear_global():\n    import conftest\n    conftest._CONFIG[0] = None\n")
+    r = _run(tmp_path, body, REQUIRE_CUDA="1")
+    assert r.returncode == 1, _out(r)
+    assert "SKIPPED-UNDER-REQUIRE test_tmp_case.py::test_a_skip" in r.stdout, _out(r)
+
+
+def test_u_every_subprocess_run_in_this_file_is_bounded_and_has_no_stdin():
+    """R90 MINOR-1: the file's own claim ("every subprocess pytest below is bounded") is checked, not trusted:
+    every subprocess.run(...) call passes timeout=RUN_TIMEOUT_S and stdin=subprocess.DEVNULL."""
+    import ast
+    tree = ast.parse(Path(__file__).read_text())
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+             and n.func.attr == "run" and getattr(n.func.value, "id", "") == "subprocess"]
+    assert len(calls) >= 3, "expected the _pytest/test_k/test_e subprocess calls"
+    for c in calls:
+        kw = {k.arg: ast.unparse(k.value) for k in c.keywords}
+        assert kw.get("timeout") == "RUN_TIMEOUT_S", (c.lineno, kw)
+        assert kw.get("stdin") == "subprocess.DEVNULL", (c.lineno, kw)

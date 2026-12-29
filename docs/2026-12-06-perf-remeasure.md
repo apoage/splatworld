@@ -101,10 +101,10 @@ Separation of **measured** (cells in the tables above) from **extrapolated** (an
    distance at fixed count with ≥ 5 points, PERF_RADIUS_MUL scales the whole-carpet auto-fit orbit radius, not the block radius); (c) relight-pass
    optimisation: its cost is not isolated, so "not worth optimising" is unproven; the measured shading-math delta alone is ~3%.
 
-## Harness integrity (T67-rework-1, R75 MAJ-1)
+## Harness integrity (T67-rework-1, R75 MAJ-1; T67b liveness via dispatch counts)
 On a real display `carpet_perf.gd` now verifies the render path after the timed window and otherwise prints `CARPET_PERF_INVALID …`,
-`CARPET_PERF_RESULT FAIL` and exits 1 (no `CARPET_PERF` number is published): GDGS compositor `shader`/`pipeline` RIDs valid, relight pass bundle built
-(`RelightPass._states`), viewport GPU ms ≥ 0.3 ms per million splats (cheapest real cell ≈ 1.3, broken run 0.05) and no frame > `PERF_MAX_FRAME_MS`
+`CARPET_PERF_RESULT FAIL` and exits 1 (no `CARPET_PERF` number is published): GDGS compositor `shader`/`pipeline` RIDs valid, relight pass actually dispatched in the timed window
+(`RelightPass.dispatch_counts()` delta ≥ `ORBIT_FRAMES` × active states), viewport GPU ms ≥ 0.3 ms per million splats (cheapest real cell ≈ 1.3, broken run 0.05) and no frame > `PERF_MAX_FRAME_MS`
 (default 1000). `perf_matrix.sh` keeps `ERROR`/`RESULT` lines, records every run's `rc`, applies a per-run `RUN_TIMEOUT` (default 300 s) and exits 1 /
 writes `MATRIX_RESULT FAIL` on any failed run. Reproduction of R75's repro (shader import files removed → FAIL; restored → PASS) is in the T67-rework-1 hand-back.
 **envsh/all cells:** the harness does not assert the env-SH is actually bound (a missing sidecar or `RELIGHT_NO_ENV_SH=1` silently falls back to flat);

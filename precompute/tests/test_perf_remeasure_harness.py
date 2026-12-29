@@ -155,6 +155,7 @@ needs_godot = pytest.mark.skipif(
 
 @needs_godot
 def test_liveness_decision_gate_headless():
+    assert GODOT.exists(), "REQUIRE_GODOT=1 but godot binary missing"
     p = subprocess.run([str(GODOT), "--path", str(ROOT / "godot"), "--headless", "--script",
                         "res://relight/tools/perf_liveness_gate.gd"], capture_output=True, text=True, timeout=300)
     out = p.stdout + p.stderr
@@ -173,14 +174,24 @@ def test_matrix_pass_sentinel_is_end_anchored(tmp_path):
     assert rc == 1 and "MATRIX_RESULT FAIL n=6" in txt
 
 
-def test_matrix_requires_tmpdir_no_tmp_fallback(tmp_path):
+@pytest.mark.parametrize("how", ["unset", "empty"])
+def test_matrix_requires_tmpdir_no_tmp_fallback(tmp_path, how):
+    """R88 MIN-1: TMPDIR unset OR empty exits 2 (like the other setup failures; bash's ${V:?} gives 1),
+    names the cause, and writes nothing - not to $OUT, not to /tmp."""
     stub = tmp_path / "godot"
     stub.write_text("#!/usr/bin/env bash\n" + PASS_STUB + "\n")
     stub.chmod(0o755)
     env = {k: v for k, v in os.environ.items() if k != "TMPDIR"}
-    env.update(OUT=str(tmp_path / "m.txt"), GODOT_BIN=str(stub), GPU_WRAP="env", ONLY="^hero$", RUNS="1")
+    if how == "empty":
+        env["TMPDIR"] = ""
+    out = tmp_path / "m.txt"
+    env.update(OUT=str(out), GODOT_BIN=str(stub), GPU_WRAP="env", ONLY="^hero$", RUNS="1")
+    before = set(Path("/tmp").glob("perf_matrix_run*"))
     p = subprocess.run(["bash", str(MATRIX)], env=env, capture_output=True, text=True, timeout=60)
-    assert p.returncode != 0 and "TMPDIR must be set" in p.stderr
+    assert p.returncode == 2, (p.returncode, p.stdout, p.stderr)
+    assert "TMPDIR must be set" in p.stderr
+    assert not out.exists() and not list(tmp_path.glob("perf_matrix_run*"))
+    assert set(Path("/tmp").glob("perf_matrix_run*")) == before
     assert "/tmp" not in MATRIX.read_text().replace("no /tmp fallback", "")
 
 
@@ -206,3 +217,27 @@ def test_findings_doc_r84_minor_fixes():
     assert "interpolated" in txt and "measured ≈ 7 ms" not in txt
     assert "x2 = T67 raw" in txt and "R75" in txt
     assert "1.0–1.6 ms/Mpt" not in txt and "1.3–2.4× beyond" not in txt
+
+
+def test_findings_doc_harness_integrity_cites_dispatch_counts_not_private_state():
+    """R88 MIN-2: the gate reads the public RelightPass.dispatch_counts() (T67b), not RelightPass._states."""
+    txt = (ROOT / "docs" / "2026-12-06-perf-remeasure.md").read_text()
+    sec = txt[txt.index("## Harness integrity"):txt.index("## Caveats")]
+    assert "RelightPass._states" not in txt and "bundle built" not in sec
+    assert "RelightPass.dispatch_counts()" in sec and "ORBIT_FRAMES" in sec
+    assert "T67b" in sec.splitlines()[0]
+
+
+def test_liveness_gate_missing_godot_under_require_fails_with_a_message_not_a_traceback():
+    """R88 NIT: REQUIRE_GODOT=1 + missing binary -> an explicit assertion message (like test_run_gates.py),
+    not a FileNotFoundError traceback out of subprocess.run."""
+    env = {k: v for k, v in os.environ.items() if k not in ("REQUIRE_BLENDER", "REQUIRE_GODOT", "REQUIRE_CUDA")}
+    env.update(REQUIRE_GODOT="1", GODOT_BIN="/nonexistent/godot_t74", PYTHONDONTWRITEBYTECODE="1")
+    p = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir", str(Path(__file__).parent),
+         f"{__file__}::test_liveness_decision_gate_headless"],
+        cwd=Path(__file__).parent, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120)
+    out = p.stdout + p.stderr
+    assert p.returncode == 1, out
+    assert "REQUIRE_GODOT=1 but godot binary missing" in out, out
+    assert "FileNotFoundError" not in out, out
